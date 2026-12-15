@@ -1,199 +1,118 @@
 """
-Unified Baseline Evaluation Module for Finora
-=============================================
-Runs all 4 baselines on the EXACT same test period (2022-12-29 to 2024-12-31),
-same initial value ($1.0), and same transaction costs (10 bps).
-Uses the shared metrics module `src/analysis/metrics.py`.
+Classical baselines, all simulated with the shared engine in ``src/backtest.py``
+on exactly the same decision days and cost model as the RL agents.
 
-Strategies:
-1. Buy & Hold: Initial equal weight across all 20 assets, zero rebalancing.
-2. Equal Weight: Monthly (21 trading days) rebalancing to 1/N across all 20 assets.
-3. Momentum: 12-1 month lookback (252 days lookback, skip 21 days), top 5 assets, 80% stocks, 20% cash, monthly rebalancing.
-4. Mean-Variance: 60-day historical window, risk_aversion=1.0, long-only, monthly rebalancing.
+Strategies (long-only, fully invested, start in cash, 10 bps per unit traded)
+-----------------------------------------------------------------------------
+* Buy & Hold          equal weight on day one, never rebalanced
+* Equal Weight (Daily)    rebalanced to 1/N every day (the residual PPO anchor)
+* Equal Weight (Monthly)  rebalanced to 1/N every 21 trading days
+* Momentum 12-1       top 5 by return over [t-252, t-21), monthly
+* Minimum Variance    long-only min-variance, Ledoit-Wolf covariance on 252 days, monthly
+* Mean-Variance       long-only max  mu'w - (gamma/2) w'Sw, gamma = 10 (annualised
+                      inputs), Ledoit-Wolf covariance, 252-day window, monthly
 """
+
+from __future__ import annotations
 
 import os
 import sys
+
 import numpy as np
 import pandas as pd
+from scipy.optimize import minimize
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-sys.path.insert(0, BASE_DIR)
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
 
-from src.analysis.metrics import compute_metrics
+from src import config  # noqa: E402
+from src.analysis.metrics import compute_metrics  # noqa: E402
+from src.backtest import (equal_weight, ledoit_wolf_cov, momentum_top_k,  # noqa: E402
+                          run_backtest)
+from src.riskfree import daily_risk_free  # noqa: E402
 
-DATA_PATH = os.path.join(BASE_DIR, "data", "clean", "full_dataset.parquet")
-
-
-def evaluate_baselines(data_path=DATA_PATH, transaction_cost_bps=10.0, test_start="2022-12-29"):
-    full_df = pd.read_parquet(data_path)
-    wide_returns = full_df["Returns Daily"].unstack(level="Ticker").fillna(0.0).sort_index(axis=1)
-    tickers = wide_returns.columns.tolist()
-    n_assets = len(tickers)
-    dates = wide_returns.index.tolist()
-
-    test_dates = [d for d in dates if str(d)[:10] >= test_start]
-    tc_rate = transaction_cost_bps / 10000.0
-
-    results = {}
-    histories = {}
-
-    # 1. Buy & Hold
-    bh_pv = [1.0]
-    bh_ret = []
-    asset_vals = np.ones(n_assets) / n_assets
-    for d in test_dates:
-        r = wide_returns.loc[d].values
-        asset_vals = asset_vals * (1.0 + r)
-        new_v = float(asset_vals.sum())
-        bh_ret.append((new_v / bh_pv[-1]) - 1.0)
-        bh_pv.append(new_v)
-
-    bh_metrics = compute_metrics(np.array(bh_pv), daily_returns=np.array(bh_ret))
-    results["Buy & Hold"] = bh_metrics
-    histories["Buy & Hold"] = pd.DataFrame({"portfolio_value": bh_pv[1:], "daily_return": bh_ret}, index=test_dates)
-
-    # 2. Equal Weight (Monthly rebalancing, 10 bps)
-    ew_pv = [1.0]
-    ew_ret = []
-    curr_w = np.zeros(n_assets + 1)
-    curr_w[-1] = 1.0
-    ew_to = []
-
-    for step, d in enumerate(test_dates):
-        r = wide_returns.loc[d].values
-        if step % 21 == 0:
-            target_w = np.zeros(n_assets + 1)
-            target_w[:n_assets] = 1.0 / n_assets
-        else:
-            target_w = curr_w
-
-        to = float(np.sum(np.abs(target_w - curr_w)))
-        cost = tc_rate * to
-        ew_to.append(0.5 * to)
-
-        port_r = float(np.dot(target_w[:n_assets], r))
-        net_r = port_r - cost
-        new_v = ew_pv[-1] * (1.0 + net_r)
-        ew_ret.append(net_r)
-        ew_pv.append(new_v)
-
-        # Weight drift
-        drift = target_w[:n_assets] * (1.0 + r)
-        tot = drift.sum() + target_w[-1]
-        curr_w[:n_assets] = drift / tot
-        curr_w[-1] = target_w[-1] / tot
-
-    ew_metrics = compute_metrics(np.array(ew_pv), daily_returns=np.array(ew_ret), turnover=ew_to)
-    results["Equal Weight"] = ew_metrics
-    histories["Equal Weight"] = pd.DataFrame({"portfolio_value": ew_pv[1:], "daily_return": ew_ret, "turnover": ew_to}, index=test_dates)
-
-    # 3. Momentum (12-1 month lookback, top 5 stocks, 80/20 cash, monthly rebalance, 10 bps)
-    mom_pv = [1.0]
-    mom_ret = []
-    curr_w = np.zeros(n_assets + 1)
-    curr_w[-1] = 1.0
-    mom_to = []
-
-    for step, d in enumerate(test_dates):
-        curr_idx = dates.index(d)
-        r = wide_returns.loc[d].values
-
-        if step % 21 == 0:
-            # Lookback 252 days, skip 21 days
-            start = curr_idx - 252
-            end = curr_idx - 21
-            hist_r = wide_returns.iloc[start:end].values
-            cum_r = np.prod(1.0 + hist_r, axis=0) - 1.0
-            top5_idx = np.argsort(cum_r)[-5:]
-
-            target_w = np.zeros(n_assets + 1)
-            target_w[top5_idx] = 0.80 / 5.0
-            target_w[-1] = 0.20
-        else:
-            target_w = curr_w
-
-        to = float(np.sum(np.abs(target_w - curr_w)))
-        cost = tc_rate * to
-        mom_to.append(0.5 * to)
-
-        port_r = float(np.dot(target_w[:n_assets], r))
-        net_r = port_r - cost
-        new_v = mom_pv[-1] * (1.0 + net_r)
-        mom_ret.append(net_r)
-        mom_pv.append(new_v)
-
-        drift = target_w[:n_assets] * (1.0 + r)
-        tot = drift.sum() + target_w[-1]
-        curr_w[:n_assets] = drift / tot
-        curr_w[-1] = target_w[-1] / tot
-
-    mom_metrics = compute_metrics(np.array(mom_pv), daily_returns=np.array(mom_ret), turnover=mom_to)
-    results["Momentum"] = mom_metrics
-    histories["Momentum"] = pd.DataFrame({"portfolio_value": mom_pv[1:], "daily_return": mom_ret, "turnover": mom_to}, index=test_dates)
-
-    # 4. Mean-Variance (60-day lookback, risk_aversion=1.0, monthly rebalance, 10 bps)
-    mv_pv = [1.0]
-    mv_ret = []
-    curr_w = np.zeros(n_assets + 1)
-    curr_w[-1] = 1.0
-    mv_to = []
-
-    for step, d in enumerate(test_dates):
-        curr_idx = dates.index(d)
-        r = wide_returns.loc[d].values
-
-        if step % 21 == 0:
-            hist_r = wide_returns.iloc[curr_idx - 60: curr_idx].values
-            mu = np.mean(hist_r, axis=0)
-            cov = np.cov(hist_r, rowvar=False)
-
-            # Optimization: maximize mu^T w - lambda * w^T cov w, s.t. w >= 0, sum(w) = 1
-            w = np.ones(n_assets) / n_assets
-            lr = 0.01
-            for _ in range(500):
-                grad = mu - 2.0 * 1.0 * cov @ w
-                w = np.clip(w + lr * grad, 0.0, None)
-                s = w.sum()
-                w = w / s if s > 0 else np.ones(n_assets) / n_assets
-
-            target_w = np.zeros(n_assets + 1)
-            target_w[:n_assets] = w
-            target_w[-1] = 0.0
-        else:
-            target_w = curr_w
-
-        to = float(np.sum(np.abs(target_w - curr_w)))
-        cost = tc_rate * to
-        mv_to.append(0.5 * to)
-
-        port_r = float(np.dot(target_w[:n_assets], r))
-        net_r = port_r - cost
-        new_v = mv_pv[-1] * (1.0 + net_r)
-        mv_ret.append(net_r)
-        mv_pv.append(new_v)
-
-        drift = target_w[:n_assets] * (1.0 + r)
-        tot = drift.sum() + target_w[-1]
-        curr_w[:n_assets] = drift / tot
-        curr_w[-1] = target_w[-1] / tot
-
-    mv_metrics = compute_metrics(np.array(mv_pv), daily_returns=np.array(mv_ret), turnover=mv_to)
-    results["Mean-Variance"] = mv_metrics
-    histories["Mean-Variance"] = pd.DataFrame({"portfolio_value": mv_pv[1:], "daily_return": mv_ret, "turnover": mv_to}, index=test_dates)
-
-    return results, histories
+MONTH = 21
+COV_LOOKBACK = 252
+RISK_AVERSION = 10.0
 
 
-def print_baseline_table(results):
-    print("=" * 88)
-    print(f"| {'Strategy':<14} | {'Final Value':<11} | {'Cum Ret':<8} | {'Ann Ret':<8} | {'Sharpe':<7} | {'Vol':<7} | {'Max DD':<8} | {'Turnover':<8} |")
-    print("|" + "-" * 16 + "|" + "-" * 13 + "|" + "-" * 10 + "|" + "-" * 10 + "|" + "-" * 9 + "|" + "-" * 9 + "|" + "-" * 10 + "|" + "-" * 10 + "|")
-    for name, m in results.items():
-        print(f"| {name:<14} | {m['Final Portfolio Value']:>11.4f} | {m['Cumulative Return']:>7.2%} | {m['Annualized Return']:>7.2%} | {m['Sharpe Ratio']:>7.4f} | {m['Volatility']:>7.4f} | {m['Max Drawdown']:>8.2%} | {m['Average Turnover']:>8.4f} |")
-    print("=" * 88)
+def _long_only_opt(mu: np.ndarray, cov: np.ndarray, gamma: float | None) -> np.ndarray:
+    n = len(cov)
+    if gamma is None:
+        obj = lambda w: w @ cov @ w  # noqa: E731
+        jac = lambda w: 2 * cov @ w  # noqa: E731
+    else:
+        obj = lambda w: -(mu @ w) + 0.5 * gamma * (w @ cov @ w)  # noqa: E731
+        jac = lambda w: -mu + gamma * cov @ w  # noqa: E731
+    res = minimize(obj, np.full(n, 1.0 / n), jac=jac, method="SLSQP",
+                   bounds=[(0.0, 1.0)] * n,
+                   constraints=[{"type": "eq", "fun": lambda w: w.sum() - 1.0}],
+                   options={"maxiter": 200, "ftol": 1e-12})
+    w = np.clip(res.x, 0.0, None)
+    return w / w.sum()
+
+
+def load_wide_returns(data_path: str = config.DATA_PATH) -> pd.DataFrame:
+    df = pd.read_parquet(data_path).sort_index()
+    return df[config.RETURN_COL].unstack(level="Ticker").sort_index(axis=1).fillna(0.0)
+
+
+def strategy_rules(R: np.ndarray) -> dict:
+    """name -> (target_fn, rebalance_every)."""
+    n = R.shape[1]
+
+    def min_var(t):
+        hist = R[t - COV_LOOKBACK: t]
+        return _long_only_opt(None, ledoit_wolf_cov(hist) * 252, None)
+
+    def mean_var(t):
+        hist = R[t - COV_LOOKBACK: t]
+        return _long_only_opt(hist.mean(axis=0) * 252, ledoit_wolf_cov(hist) * 252, RISK_AVERSION)
+
+    return {
+        "Buy & Hold": (lambda t: equal_weight(n), None),
+        "Equal Weight (Daily)": (lambda t: equal_weight(n), 1),
+        "Equal Weight (Monthly)": (lambda t: equal_weight(n), MONTH),
+        "Momentum 12-1": (lambda t: momentum_top_k(R, t), MONTH),
+        "Minimum Variance": (min_var, MONTH),
+        "Mean-Variance": (mean_var, MONTH),
+    }
+
+
+def evaluate_baselines(start: str = config.TEST_START, end: str = config.TEST_END,
+                       transaction_cost_bps: float = config.TRANSACTION_COST_BPS,
+                       data_path: str = config.DATA_PATH):
+    """Return (metrics, histories) for every baseline on decision days [start, end]."""
+    wide = load_wide_returns(data_path)
+    dates = [str(d)[:10] for d in wide.index]
+    R = wide.values
+    s = next(i for i, d in enumerate(dates) if d >= start)
+    e = max(i for i, d in enumerate(dates) if d <= end)
+    if s < COV_LOOKBACK:
+        raise ValueError("Not enough history before the evaluation window for the baselines.")
+
+    rf = daily_risk_free(dates[s: e + 1])
+    metrics, histories = {}, {}
+    for name, (fn, every) in strategy_rules(R).items():
+        out = run_backtest(R, s, e, fn, rebalance_every=every, tc_bps=transaction_cost_bps)
+        histories[name] = pd.DataFrame({
+            "portfolio_value": out["portfolio_value"],
+            "net_return": out["net_returns"],
+            "turnover": out["turnover"],
+        }, index=dates[s: e + 1])
+        histories[name].attrs["weights"] = pd.DataFrame(out["weights"], columns=wide.columns,
+                                                         index=dates[s: e + 1])
+        metrics[name] = compute_metrics(out["net_returns"], out["turnover"], rf=rf)
+    return metrics, histories
+
+
+def print_baseline_table(metrics: dict):
+    print(f"{'Strategy':<24}{'Sharpe':>8}{'Ann.Ret':>9}{'Vol':>8}{'MaxDD':>9}{'Turnover':>10}")
+    for name, m in metrics.items():
+        print(f"{name:<24}{m['Sharpe Ratio']:>8.2f}{m['Annualized Return']:>9.1%}"
+              f"{m['Volatility']:>8.1%}{m['Max Drawdown']:>9.1%}{m['Average Turnover']:>10.4f}")
 
 
 if __name__ == "__main__":
-    res, _ = evaluate_baselines()
-    print_baseline_table(res)
+    print_baseline_table(evaluate_baselines()[0])
