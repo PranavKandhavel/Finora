@@ -1,302 +1,148 @@
-import React, { useEffect, useRef, useMemo } from 'react';
-import { Chart } from '../../utils/chartConfig';
+import React, { useMemo } from 'react';
+import { FlaskConical, Scale, SlidersHorizontal, Network } from 'lucide-react';
+import ChartCanvas from '../ChartCanvas';
+import { num } from '../../utils/chartConfig';
 
+/** Statistical evidence: significance tests, validation tuning, proxy-task IC and the positive control. */
 export default function ModelAblationsTab({ appData }) {
-  const barChartRef = useRef(null);
-  const radarChartRef = useRef(null);
-  const barChartInst = useRef(null);
-  const radarChartInst = useRef(null);
+  const { significance, alpha_tuning: tuning, proxy_ic: ic, results_table: rows } = appData;
+  const oracle = rows.find((r) => r.category === 'Diagnostic');
 
-  const rs = appData?.rigorous_summary;
-  const variants = useMemo(() => rs?.rl_variants || {}, [rs]);
-
-  // Ablation Bar Chart
-  useEffect(() => {
-    if (!barChartRef.current || Object.keys(variants).length === 0) return;
-
-    if (barChartInst.current) {
-      barChartInst.current.destroy();
-    }
-
-    const labels = [];
-    const finalValues = [];
-    const sharpes = [];
-
-    Object.entries(variants).forEach(([name, data]) => {
-      const cleanName = name.replace('PPO + ', '').replace(' (Residual)', '');
-      labels.push(cleanName);
-      const fvMean = data["Final Portfolio Value"].reduce((a, b) => a + b, 0) / data["Final Portfolio Value"].length;
-      const srMean = data["Sharpe Ratio"].reduce((a, b) => a + b, 0) / data["Sharpe Ratio"].length;
-      finalValues.push(Math.round(fvMean * 10000) / 10000);
-      sharpes.push(Math.round(srMean * 1000) / 1000);
-    });
-
-    barChartInst.current = new Chart(barChartRef.current, {
+  const diffConfig = useMemo(() => {
+    const items = significance;
+    return {
       type: 'bar',
       data: {
-        labels: labels,
-        datasets: [
-          {
-            label: 'Final Value ($)',
-            data: finalValues,
-            backgroundColor: 'rgba(0, 242, 254, 0.75)',
-            borderColor: '#00f2fe',
-            borderWidth: 1.5,
-            borderRadius: 6,
-            yAxisID: 'y'
-          },
-          {
-            label: 'Sharpe Ratio',
-            data: sharpes,
-            backgroundColor: 'rgba(16, 185, 129, 0.75)',
-            borderColor: '#10b981',
-            borderWidth: 1.5,
-            borderRadius: 6,
-            yAxisID: 'y1'
-          }
-        ]
+        labels: items.map((t) => t.comparison),
+        datasets: [{
+          label: 'ΔSharpe',
+          data: items.map((t) => t.sharpe_diff),
+          backgroundColor: items.map((t) => (t.p_value < 0.05 ? (t.sharpe_diff > 0 ? '#10b981' : '#f43f5e') : 'rgba(148,163,184,0.55)')),
+        }, {
+          type: 'line',
+          label: '95% CI low',
+          data: items.map((t) => t.ci_low),
+          borderWidth: 0, pointStyle: 'line', pointRadius: 6, pointBorderColor: '#e2e8f0', showLine: false,
+        }, {
+          type: 'line',
+          label: '95% CI high',
+          data: items.map((t) => t.ci_high),
+          borderWidth: 0, pointStyle: 'line', pointRadius: 6, pointBorderColor: '#e2e8f0', showLine: false,
+        }],
       },
       options: {
+        indexAxis: 'y',
         responsive: true,
         maintainAspectRatio: false,
-        plugins: {
-          legend: {
-            position: 'top',
-            labels: { font: { family: "'Outfit', sans-serif", size: 12 }, boxWidth: 14 }
-          }
-        },
+        plugins: { legend: { display: false } },
         scales: {
-          x: {
-            grid: { display: false },
-            ticks: { font: { size: 11, weight: 600 } }
-          },
-          y: {
-            type: 'linear',
-            position: 'left',
-            grid: { color: 'rgba(255, 255, 255, 0.05)' },
-            ticks: {
-              callback: (v) => '$' + Number(v).toFixed(2),
-              font: { family: "'JetBrains Mono', monospace", size: 11 }
-            }
-          },
-          y1: {
-            type: 'linear',
-            position: 'right',
-            grid: { drawOnChartArea: false },
-            ticks: {
-              callback: (v) => Number(v).toFixed(2),
-              font: { family: "'JetBrains Mono', monospace", size: 11 }
-            }
-          }
-        }
-      }
-    });
-
-    return () => {
-      if (barChartInst.current) {
-        barChartInst.current.destroy();
-        barChartInst.current = null;
-      }
-    };
-  }, [variants]);
-
-  // Radar Chart
-  useEffect(() => {
-    if (!radarChartRef.current) return;
-
-    if (radarChartInst.current) {
-      radarChartInst.current.destroy();
-    }
-
-    const categories = ['Annualized Return', 'Sharpe Ratio', 'Capital Preservation', 'Turnover Discipline', 'Seed Robustness', 'Downside Defense'];
-    const datasets = [
-      {
-        label: 'GAT Hybrid + Residual (Proposed)',
-        data: [85, 88, 90, 88, 95, 90],
-        borderColor: '#00f2fe',
-        backgroundColor: 'rgba(0, 242, 254, 0.2)',
-        pointBackgroundColor: '#00f2fe',
-        borderWidth: 2
-      },
-      {
-        label: 'Mean-Variance Baseline',
-        data: [78, 85, 92, 95, 98, 92],
-        borderColor: '#10b981',
-        backgroundColor: 'rgba(16, 185, 129, 0.15)',
-        pointBackgroundColor: '#10b981',
-        borderWidth: 2
-      },
-      {
-        label: 'PPO Free-form Softmax (Ablation)',
-        data: [45, 42, 60, 20, 25, 40],
-        borderColor: '#f43f5e',
-        backgroundColor: 'rgba(244, 63, 94, 0.15)',
-        pointBackgroundColor: '#f43f5e',
-        borderWidth: 2
-      }
-    ];
-
-    radarChartInst.current = new Chart(radarChartRef.current, {
-      type: 'radar',
-      data: {
-        labels: categories,
-        datasets: datasets
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        elements: { line: { tension: 0.1 } },
-        scales: {
-          r: {
-            angleLines: { color: 'rgba(255, 255, 255, 0.08)' },
-            grid: { color: 'rgba(255, 255, 255, 0.08)' },
-            pointLabels: {
-              color: '#94a3b8',
-              font: { family: "'Outfit', sans-serif", size: 11, weight: 'bold' }
-            },
-            ticks: { display: false, maxTicksLimit: 5 }
-          }
+          x: { grid: { color: 'rgba(255,255,255,0.05)' }, title: { display: true, text: 'Difference in annualized Sharpe ratio' } },
+          y: { ticks: { font: { size: 11 } }, grid: { display: false } },
         },
-        plugins: {
-          legend: {
-            position: 'top',
-            labels: { font: { family: "'Outfit', sans-serif", size: 12 }, boxWidth: 14 }
-          }
-        }
-      }
-    });
-
-    return () => {
-      if (radarChartInst.current) {
-        radarChartInst.current.destroy();
-        radarChartInst.current = null;
-      }
+      },
     };
-  }, []);
-
-  const seedRows = useMemo(() => {
-    return Object.entries(variants).map(([name, data]) => {
-      const fvArr = data["Final Portfolio Value"] || [];
-      const srArr = data["Sharpe Ratio"] || [];
-      const toArr = data["Average Turnover"] || [];
-      const fvMean = fvArr.reduce((a, b) => a + b, 0) / (fvArr.length || 1);
-      const fvStd = Math.sqrt(fvArr.reduce((acc, v) => acc + Math.pow(v - fvMean, 2), 0) / (fvArr.length || 1));
-      const srMean = srArr.reduce((a, b) => a + b, 0) / (srArr.length || 1);
-      const srStd = Math.sqrt(srArr.reduce((acc, v) => acc + Math.pow(v - srMean, 2), 0) / (srArr.length || 1));
-      const toMean = toArr.reduce((a, b) => a + b, 0) / (toArr.length || 1);
-
-      return {
-        name,
-        fvFormatted: `$${fvMean.toFixed(4)} ± ${fvStd.toFixed(4)}`,
-        srFormatted: `${srMean.toFixed(3)} ± ${srStd.toFixed(3)}`,
-        toFormatted: toMean.toFixed(4),
-        fvArr,
-      };
-    });
-  }, [variants]);
+  }, [significance]);
 
   return (
     <div className="tab-pane active">
-      <div className="dashboard-grid-equal">
-        <div className="panel-card">
-          <div className="panel-header">
-            <div className="panel-title-group">
-              <div className="panel-title">GNN & Policy Ablation Study (Mean across 5 Seeds)</div>
-              <span className="panel-subtitle">Comparing GAT, GCN, Random GNN, No Embeddings, and Free-Form Softmax</span>
-            </div>
-          </div>
-          <div className="chart-container" style={{ position: 'relative', height: '340px' }}>
-            <canvas ref={barChartRef} />
-          </div>
-        </div>
-
-        <div className="panel-card">
-          <div className="panel-header">
-            <div className="panel-title-group">
-              <div className="panel-title">Multi-Dimensional Strategy Radar</div>
-              <span className="panel-subtitle">Evaluating return, risk, turnover, stability, and downside defense</span>
-            </div>
-          </div>
-          <div className="chart-container" style={{ position: 'relative', height: '340px' }}>
-            <canvas ref={radarChartRef} />
-          </div>
-        </div>
-      </div>
-
-      {/* Scientific Discoveries Callouts */}
-      <div className="dashboard-grid-3col">
-        <div className="callout" style={{ '--callout-color': '#00f2fe' }}>
-          <div className="callout-title">Finding 1: Residual Policy is the Core Stabilizer</div>
-          <div className="callout-body">
-            Without residual policy anchoring (<code>w = softmax(log(1/N) + α · tanh(a))</code>), free-form softmax PPO struggles with high turnover (0.1940) and wild seed variance (σ=0.1348). Grounding around equal weight cuts turnover by 8.5x and increases Sharpe from 0.8251 to 1.1800.
-          </div>
-        </div>
-
-        <div className="callout" style={{ '--callout-color': '#38bdf8' }}>
-          <div className="callout-title">Finding 2: Honest GNN Embedding Assessment</div>
-          <div className="callout-body">
-            GAT embeddings slightly outperform random embeddings ($1.3077 vs $1.3002). However, raw returns state (<code>No Embeddings</code>) achieves $1.3186 (Sharpe 1.2144), confirming that short-term daily correlation graphs have weak predictive alpha (Rank IC ≈ +0.02).
-          </div>
-        </div>
-
-        <div className="callout" style={{ '--callout-color': '#10b981' }}>
-          <div className="callout-title">Finding 3: Baseline Reality Check (2023–2024 Regime)</div>
-          <div className="callout-body">
-            Buy & Hold (1.6980) outperformed rebalancing strategies due to mega-cap tech momentum (NVDA, AAPL, MSFT) during the 2023–2024 rally. Any periodic rebalancing systematically trims winning runners, whereas our momentum-anchored weekly policy captured 1.6592x with 32.06% CAGR!
-          </div>
-        </div>
-      </div>
-
-      {/* 5-Seed Statistical Rigor Table */}
-      <div className="panel-card full-width">
+      <section className="panel-card full-width">
         <div className="panel-header">
           <div className="panel-title-group">
-            <div className="panel-title">5-Seed Statistical Cross-Validation Matrix (Seeds 42, 101, 202, 303, 404)</div>
-            <span className="panel-subtitle">Reported as Mean ± Standard Deviation over identical holdout test set</span>
+            <div className="panel-title"><Scale size={18} color="#fbbf24" /> Are the differences real? Paired block-bootstrap tests</div>
+            <span className="panel-subtitle">
+              Each bar is the Sharpe difference between two strategies on the same 504 test days (PPO = 5-seed ensemble).
+              Green/red bars are significant at 5%; grey bars are not distinguishable from zero. Ticks mark the 95% CI.
+            </span>
           </div>
         </div>
-        <div className="table-responsive">
+        <ChartCanvas config={diffConfig} height={Math.max(320, significance.length * 30)} />
+        <div className="table-responsive" style={{ marginTop: '1rem' }}>
           <table className="data-table">
-            <thead>
-              <tr>
-                <th>Model Architecture Variant</th>
-                <th>Final Portfolio Value ($)</th>
-                <th>Sharpe Ratio</th>
-                <th>Daily Turnover</th>
-                <th>Per-Seed Final Values ($)</th>
-              </tr>
-            </thead>
+            <thead><tr><th>Comparison</th><th>ΔSharpe</th><th>95% CI</th><th>p-value</th></tr></thead>
             <tbody>
-              {seedRows.map((row) => (
-                <tr key={row.name}>
-                  <td style={{ fontWeight: 700 }}>{row.name}</td>
-                  <td className="mono" style={{ color: '#38bdf8' }}>{row.fvFormatted}</td>
-                  <td className="mono" style={{ color: '#10b981' }}>{row.srFormatted}</td>
-                  <td className="mono" style={{ color: '#94a3b8' }}>{row.toFormatted}</td>
-                  <td>
-                    <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                      {row.fvArr.map((v, i) => (
-                        <span
-                          key={i}
-                          style={{
-                            fontSize: '0.72rem',
-                            padding: '2px 5px',
-                            borderRadius: '4px',
-                            background: 'rgba(255,255,255,0.05)',
-                            fontFamily: "'JetBrains Mono', monospace",
-                          }}
-                        >
-                          {v.toFixed(3)}
-                        </span>
-                      ))}
-                    </div>
-                  </td>
+              {significance.map((t) => (
+                <tr key={t.comparison}>
+                  <td>{t.comparison}</td>
+                  <td className="mono">{t.sharpe_diff >= 0 ? '+' : ''}{num(t.sharpe_diff)}</td>
+                  <td className="mono">[{num(t.ci_low)}, {num(t.ci_high)}]</td>
+                  <td className="mono" style={{ color: t.p_value < 0.05 ? '#10b981' : '#94a3b8' }}>{num(t.p_value, 3)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-      </div>
+      </section>
+
+      <section className="dashboard-grid-2col">
+        <div className="panel-card">
+          <div className="panel-header">
+            <div className="panel-title-group">
+              <div className="panel-title"><SlidersHorizontal size={18} color="#38bdf8" /> Validation-only tuning of α</div>
+              <span className="panel-subtitle">Mean 2022 validation Sharpe; the test period was never used for any choice</span>
+            </div>
+          </div>
+          <div className="table-responsive">
+            <table className="data-table">
+              <thead><tr><th>Variant</th>{tuning.grid.map((a) => <th key={a}>α = {a}</th>)}<th>Selected</th></tr></thead>
+              <tbody>
+                {Object.entries(tuning.val_sharpe).map(([name, grid]) => (
+                  <tr key={name}>
+                    <td>{name}</td>
+                    {tuning.grid.map((a) => (
+                      <td key={a} className="mono" style={{ color: Number(tuning.selected[name]) === a ? '#fbbf24' : undefined }}>
+                        {num(grid[String(a)])}
+                      </td>
+                    ))}
+                    <td className="mono">{tuning.selected[name]}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div className="panel-card">
+          <div className="panel-header">
+            <div className="panel-title-group">
+              <div className="panel-title"><Network size={18} color="#a78bfa" /> GNN proxy task: rank IC</div>
+              <span className="panel-subtitle">
+                Spearman correlation between predicted and realized same-day returns across the 20 stocks, using only t−1 inputs.
+                |t| &lt; 2 means no reliable predictive signal.
+              </span>
+            </div>
+          </div>
+          <div className="table-responsive">
+            <table className="data-table">
+              <thead><tr><th>Encoder</th><th>Val IC</th><th>Val t</th><th>Test IC</th><th>Test t</th></tr></thead>
+              <tbody>
+                {Object.entries(ic).map(([k, v]) => (
+                  <tr key={k}>
+                    <td style={{ textTransform: 'uppercase' }}>{k}</td>
+                    <td className="mono">{num(v.val.mean_ic, 4)}</td>
+                    <td className="mono">{num(v.val.t_stat)}</td>
+                    <td className="mono">{num(v.test.mean_ic, 4)}</td>
+                    <td className="mono">{num(v.test.t_stat)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      {oracle && (
+        <section className="panel-card full-width">
+          <div className="callout">
+            <div className="callout-title"><FlaskConical size={16} /> Positive control</div>
+            <div className="callout-body">
+              An agent that is (impossibly) shown each day&apos;s actual returns reaches a test Sharpe of{' '}
+              <b>{num(oracle.sharpe.mean)}</b> with the same PPO settings. The RL pipeline therefore learns when a real signal exists,
+              so the null results for the graph variants reflect a lack of predictive signal in the inputs, not a broken agent.
+              This agent is a diagnostic only and is never a candidate strategy.
+            </div>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

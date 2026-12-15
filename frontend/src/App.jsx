@@ -6,6 +6,7 @@ import NetworkGraphTab from './components/tabs/NetworkGraphTab';
 import AllocationsTab from './components/tabs/AllocationsTab';
 import TransactionFrictionTab from './components/tabs/TransactionFrictionTab';
 import SimulatorTab from './components/tabs/SimulatorTab';
+import ModelAblationsTab from './components/tabs/ModelAblationsTab';
 import Footer from './components/Footer';
 import LandingPage from './components/LandingPage';
 import { fetchAllData } from './api/finoraApi';
@@ -14,7 +15,6 @@ export default function App() {
   const [appData, setAppData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
-  const [currentMode, setCurrentMode] = useState('holdout'); // 'holdout' | 'insample'
   const [activeTab, setActiveTab] = useState('tab-cockpit');
   const [currentView, setCurrentView] = useState('landing'); // 'landing' | 'dashboard'
 
@@ -27,7 +27,7 @@ export default function App() {
       setAppData(data);
     } catch (err) {
       console.error('Failed to load Finora data:', err);
-      setError('Could not connect to model data service.');
+      setError('Could not load the results data.');
     } finally {
       setLoading(false);
     }
@@ -39,14 +39,11 @@ export default function App() {
 
   // Export CSV handler
   const handleExportCsv = useCallback(() => {
-    if (!appData?.trajectories_test?.strategies) return;
+    if (!appData?.results_table) return;
 
-    let csv = 'Strategy,Final_Value,Cumulative_Return,Annualized_Return,Sharpe_Ratio,Volatility,Max_Drawdown,Average_Turnover\n';
-    const strats = appData.trajectories_test.strategies;
-
-    Object.entries(strats).forEach(([k, s]) => {
-      const m = s.metrics || {};
-      csv += `"${k}",${m['Final Portfolio Value'] || 0},${m['Cumulative Return'] || 0},${m['Annualized Return'] || 0},${m['Sharpe Ratio'] || 0},${m['Volatility'] || 0},${m['Max Drawdown'] || 0},${m['Average Turnover'] || 0}\n`;
+    let csv = 'strategy,category,alpha,n_seeds,sharpe_mean,sharpe_std,sharpe_ci_low,sharpe_ci_high,ann_return_mean,volatility_mean,max_drawdown_mean,sortino_mean,turnover_mean\n';
+    appData.results_table.forEach((r) => {
+      csv += `"${r.name}",${r.category},${r.alpha ?? ''},${r.n_seeds},${r.sharpe.mean},${r.sharpe.std},${r.sharpe_ci[0]},${r.sharpe_ci[1]},${r.ann_return.mean},${r.volatility.mean},${r.max_drawdown.mean},${r.sortino.mean},${r.turnover.mean}\n`;
     });
 
     const blob = new Blob([csv], { type: 'text/csv' });
@@ -80,8 +77,7 @@ export default function App() {
   return (
     <div className="app-container">
       <Header
-        currentMode={currentMode}
-        setCurrentMode={setCurrentMode}
+        meta={appData?.meta}
         onExportCsv={handleExportCsv}
         onExportJson={handleExportJson}
         onNavigateHome={() => setCurrentView('landing')}
@@ -93,10 +89,10 @@ export default function App() {
         <div style={{ textAlign: 'center', padding: '6rem 0', color: '#fbbf24' }}>
           <div style={{ fontSize: '2rem', marginBottom: '1rem', animation: 'spin 1s linear infinite' }}>⟳</div>
           <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: '1.2rem', fontWeight: 600 }}>
-            Initializing Finora Intelligence Engine...
+            Loading Finora results...
           </div>
           <div style={{ color: '#94a3b8', fontSize: '0.85rem', marginTop: '0.5rem' }}>
-            Loading out-of-sample models, correlations, and trajectories
+            Out-of-sample results, correlations and allocations
           </div>
         </div>
       )}
@@ -118,7 +114,10 @@ export default function App() {
       {!loading && appData && (
         <main>
           {activeTab === 'tab-cockpit' && (
-            <ExecutiveCockpitTab appData={appData} currentMode={currentMode} />
+            <ExecutiveCockpitTab appData={appData} />
+          )}
+          {activeTab === 'tab-evidence' && (
+            <ModelAblationsTab appData={appData} />
           )}
           {activeTab === 'tab-network' && (
             <NetworkGraphTab appData={appData} />

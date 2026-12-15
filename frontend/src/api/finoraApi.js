@@ -1,55 +1,43 @@
 /**
- * Finora API Client
- * Supports both unified deployment (relative /api) and decoupled deployment (VITE_API_URL).
- * Also falls back seamlessly to /data/model_outputs.json if offline or static preview.
+ * Finora API client.
+ * Works with a same-origin deployment (relative /api) or a separate API host (VITE_API_URL).
+ * Results fall back to the static /data/model_outputs.json bundled with the site; the
+ * simulator needs the API and reports an error instead of inventing numbers.
  */
 
 const API_BASE = import.meta.env.VITE_API_URL || '';
 
 export async function fetchAllData() {
-  // 1. Try backend API
   try {
     const res = await fetch(`${API_BASE}/api/data`);
-    if (res.ok) {
-      const data = await res.json();
-      console.log('[Finora API] Successfully loaded model data from server.');
-      return data;
-    }
-  } catch (err) {
-    console.warn('[Finora API] Backend API unavailable, falling back to static asset.', err);
+    if (res.ok) return await res.json();
+  } catch {
+    // fall through to the static copy
   }
-
-  // 2. Fallback to public static JSON
-  try {
-    const fallbackRes = await fetch('/data/model_outputs.json');
-    if (fallbackRes.ok) {
-      const data = await fallbackRes.json();
-      console.log('[Finora API] Loaded dataset from static public bundle.');
-      return data;
-    }
-  } catch (err) {
-    console.error('[Finora API] Failed to load static fallback dataset.', err);
-  }
-
-  throw new Error('Unable to fetch Finora model dataset from API or static asset.');
+  const fallback = await fetch('/data/model_outputs.json');
+  if (fallback.ok) return fallback.json();
+  throw new Error('Unable to load Finora results from the API or the static bundle.');
 }
 
 export async function runSimulation(payload) {
-  // 1. Try backend API simulation endpoint
+  let res;
   try {
-    const res = await fetch(`${API_BASE}/api/simulate`, {
+    res = await fetch(`${API_BASE}/api/simulate`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-
-    if (res.ok) {
-      return await res.json();
-    }
-  } catch (err) {
-    console.warn('[Finora API] Backend simulation endpoint failed, using client-side fallback simulation engine.', err);
+  } catch {
+    return { ok: false, error: 'The simulation API is unreachable. On the free hosting tier it can take up to a minute to wake up; please retry.' };
   }
-
-  // 2. Client-side simulation fallback if server is not available
-  return null;
+  if (res.ok) return { ok: true, data: await res.json() };
+  let detail = `Request failed (${res.status}).`;
+  try {
+    const body = await res.json();
+    if (Array.isArray(body.detail)) detail = body.detail.map((d) => `${d.loc?.slice(-1)[0]}: ${d.msg}`).join('; ');
+    else if (body.detail) detail = String(body.detail);
+  } catch {
+    // keep generic message
+  }
+  return { ok: false, error: detail };
 }

@@ -35,7 +35,7 @@ export default function NetworkGraphTab({ appData }) {
   const canvasRef = useRef(null);
   const animRef = useRef(null);
 
-  const [threshold, setThreshold] = useState(0.40);
+  const [threshold, setThreshold] = useState(0.60);
   const [selectedNode, setSelectedNode] = useState(null);
   const [hoveredNode, setHoveredNode] = useState(null);
   const [tooltipState, setTooltipState] = useState({ visible: false, x: 0, y: 0, node: null });
@@ -485,9 +485,9 @@ export default function NetworkGraphTab({ appData }) {
         <div className="panel-card" style={{ minWidth: 0 }}>
           <div className="panel-header">
             <div className="panel-title-group">
-              <div className="panel-title">Interactive Stock Correlation Network & GNN Node Embeddings</div>
+              <div className="panel-title">Stock Correlation Network (GNN graph structure)</div>
               <span className="panel-subtitle">
-                20 assets clustered by sector. Drag nodes to explore cluster physics. Hover to view embeddings & metrics.
+                20 assets, training-period (2015–2021) return correlations. The GNN uses rolling 60-day graphs with |r| ≥ 0.60; drag the threshold to explore. Hover a node for its training-period statistics.
               </span>
             </div>
             <div className="panel-actions" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -582,7 +582,7 @@ export default function NetworkGraphTab({ appData }) {
                     <h4 style={{ color: '#f8fafc', fontFamily: "'Outfit', sans-serif", fontSize: '1.15rem', margin: 0 }}>
                       {selectedNode.id} <span style={{ fontSize: '0.85rem', color: '#94a3b8', fontWeight: 500 }}>({selectedNode.sector})</span>
                     </h4>
-                    <span style={{ fontSize: '0.75rem', color: '#38bdf8' }}>GNN 32-dimensional Graph Node Active</span>
+                    <span style={{ fontSize: '0.75rem', color: '#38bdf8' }}>Statistics: training period 2015–2021</span>
                   </div>
                 </div>
 
@@ -645,7 +645,7 @@ export default function NetworkGraphTab({ appData }) {
           <div className="panel-header" style={{ marginTop: '1rem' }}>
             <div className="panel-title-group">
               <div className="panel-title" style={{ fontSize: '1rem' }}>20x20 Correlation Heatmap Matrix</div>
-              <span className="panel-subtitle">Pearson correlation coefficients (|r| ≥ 0.40 generates GNN edges)</span>
+              <span className="panel-subtitle">Pearson correlations of daily returns, 2015–2021 (the GNN's rolling graphs keep edges with |r| ≥ 0.60)</span>
             </div>
           </div>
 

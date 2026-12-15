@@ -1,9 +1,7 @@
 import { Chart, registerables } from 'chart.js';
 
-// Register Chart.js components
 Chart.register(...registerables);
 
-// Configure Global Chart.js Defaults for Finora Dark Mode (Champagne Gold & Amber)
 Chart.defaults.color = '#94a3b8';
 Chart.defaults.font.family = "'Inter', -apple-system, sans-serif";
 Chart.defaults.plugins.tooltip.backgroundColor = 'rgba(19, 23, 32, 0.95)';
@@ -17,31 +15,44 @@ Chart.defaults.plugins.tooltip.padding = 12;
 Chart.defaults.plugins.tooltip.boxPadding = 6;
 Chart.defaults.plugins.tooltip.usePointStyle = true;
 
-export const STRATEGY_COLORS = {
-  "Buy & Hold": "#e2e8f0",                         // Crisp Platinum/Silver
-  "PPO + GAT (Enhanced Momentum)": "#fbbf24",      // Champagne Gold (Primary Proposed Model)
-  "PPO + GAT (Residual Equal-Weight)": "#f59e0b",  // Warm Amber
-  "Mean-Variance": "#fde68a",                      // Light Champagne
-  "Equal Weight": "#d97706",                       // Deep Warm Amber
-  "Momentum": "#b45309",                           // Bronze Amber
-  "PPO + GAT (Free-form Softmax)": "#f43f5e",      // Rose (High turnover ablation)
-  "PPO + GCN (Residual)": "#eab308",               // Radiant Gold
-  "PPO + Random GNN (Residual)": "#78716c",        // Warm Slate
-  "PPO + No Embeddings (Residual)": "#fcd34d",     // Amber Gold
-  "GNN + PPO (In-Sample)": "#fbbf24",
-  "Mean-Variance (In-Sample)": "#fde68a",
-  "Buy & Hold (10-Yr)": "#e2e8f0",
-  "Momentum (10-Yr)": "#b45309",
-  "Equal Weight (10-Yr)": "#d97706"
+const FIXED_COLORS = {
+  'Buy & Hold': '#e2e8f0',
+  'Equal Weight (Daily)': '#d97706',
+  'Equal Weight (Monthly)': '#b45309',
+  'Momentum 12-1': '#a16207',
+  'Minimum Variance': '#94a3b8',
+  'Mean-Variance': '#fde68a',
+  'PPO (returns only)': '#38bdf8',
+  'PPO + Node features': '#22d3ee',
+  'PPO + Random GNN': '#78716c',
+  'PPO + GCN': '#a78bfa',
+  'PPO + GAT': '#fbbf24',
+  'PPO + GAT (free-form)': '#f43f5e',
 };
+const FALLBACK = ['#10b981', '#ec4899', '#60a5fa', '#f97316', '#84cc16'];
 
-export function createVerticalGradient(ctx, color) {
-  if (!ctx || !ctx.canvas) return 'transparent';
-  const chartArea = ctx.chartArea || { top: 0, bottom: 300 };
-  const gradient = ctx.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
-  gradient.addColorStop(0, 'rgba(251, 191, 36, 0.35)');
-  gradient.addColorStop(1, 'rgba(7, 8, 10, 0.0)');
-  return gradient;
+export function colorFor(name, index = 0) {
+  if (FIXED_COLORS[name]) return FIXED_COLORS[name];
+  if (name && name.startsWith('Positive control')) return '#10b981';
+  return FALLBACK[index % FALLBACK.length];
 }
+
+export function hexToRgba(hex, alpha) {
+  const h = hex.replace('#', '');
+  const n = parseInt(h.length === 3 ? h.split('').map((c) => c + c).join('') : h, 16);
+  return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+}
+
+export const pct = (x, digits = 1) => (x === null || x === undefined ? '—' : `${(x * 100).toFixed(digits)}%`);
+export const num = (x, digits = 2) => (x === null || x === undefined ? '—' : Number(x).toFixed(digits));
+export const meanStd = (ms, fmt = num) => (ms.std ? `${fmt(ms.mean)} ± ${fmt(ms.std)}` : fmt(ms.mean));
+
+export const darkScales = (yFormat) => ({
+  x: { grid: { color: 'rgba(255, 255, 255, 0.04)' }, ticks: { maxTicksLimit: 10, font: { size: 11 } } },
+  y: {
+    grid: { color: 'rgba(255, 255, 255, 0.05)' },
+    ticks: { callback: yFormat, font: { family: "'JetBrains Mono', monospace", size: 11 } },
+  },
+});
 
 export { Chart };
