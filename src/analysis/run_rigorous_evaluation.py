@@ -357,6 +357,8 @@ def write_report(s: dict):
     L.append("\n\\* CI of the 5-seed ensemble portfolio. Block-bootstrap CIs, 21-day blocks.\n")
 
     L.append("## Significance tests (Sharpe difference, paired block bootstrap)\n")
+    L.append("PPO entries use the 5-seed ensemble. With this many comparisons, treat p-values near 0.05 with "
+             "caution (no multiple-testing correction is applied).\n")
     L.append("| Comparison | ΔSharpe | 95% CI | p-value |")
     L.append("|---|---|---|---|")
     for k, v in s["significance_tests"].items():
@@ -370,13 +372,16 @@ def write_report(s: dict):
                  + f" | {s['alpha_selected'][name]:g} |")
 
     L.append("\n## Evaluation-time cost sensitivity (models trained at 10 bps)\n")
-    costs = sorted({c for v in s["rl_variants"].values() for c in v["cost_sensitivity"]}, key=lambda c: float(c[:-3]))
+    base = f"{p['transaction_cost_bps']:g}bps"
+    costs = sorted({c for v in s["rl_variants"].values() for c in v["cost_sensitivity"]} | {base},
+                   key=lambda c: float(c[:-3]))
     L.append("| Variant | " + " | ".join(costs) + " |")
     L.append("|---|" + "---|" * len(costs))
     for name, v in s["rl_variants"].items():
         if v["cost_sensitivity"]:
-            L.append(f"| {name} | " + " | ".join(f"{v['cost_sensitivity'][c]['Sharpe Ratio']['mean']:.2f}"
-                                                for c in costs) + " |")
+            vals = [v["test"]["Sharpe Ratio"]["mean"] if c == base else v["cost_sensitivity"][c]["Sharpe Ratio"]["mean"]
+                    for c in costs]
+            L.append(f"| {name} | " + " | ".join(f"{x:.2f}" for x in vals) + " |")
 
     L.append("\n## GNN proxy task (rank IC of predicted vs. realised same-day returns, inputs dated t-1)\n")
     L.append("| Encoder | Val IC | Val t-stat | Test IC | Test t-stat |")

@@ -104,8 +104,8 @@ export default function ExecutiveCockpitTab({ appData }) {
         </div>
       </section>
 
-      <section className="dashboard-grid-2col">
-        <div className="panel-card">
+      <section className="panel-card full-width">
+        <div>
           <div className="panel-header">
             <div className="panel-title-group">
               <div className="panel-title"><Activity size={18} color="#fbbf24" /> Growth of $1 (test period)</div>
@@ -120,16 +120,19 @@ export default function ExecutiveCockpitTab({ appData }) {
               </button>
             ))}
           </div>
-          <ChartCanvas config={equityConfig} height={360} />
+          <ChartCanvas config={equityConfig} height={380} />
         </div>
-        <div className="panel-card">
+      </section>
+
+      <section className="panel-card full-width">
+        <div>
           <div className="panel-header">
             <div className="panel-title-group">
               <div className="panel-title"><ShieldAlert size={18} color="#f43f5e" /> Drawdown</div>
               <span className="panel-subtitle">Loss from running peak (%)</span>
             </div>
           </div>
-          <ChartCanvas config={drawdownConfig} height={420} />
+          <ChartCanvas config={drawdownConfig} height={260} />
         </div>
       </section>
 

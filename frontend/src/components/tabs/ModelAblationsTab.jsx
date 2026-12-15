@@ -18,16 +18,6 @@ export default function ModelAblationsTab({ appData }) {
           label: 'ΔSharpe',
           data: items.map((t) => t.sharpe_diff),
           backgroundColor: items.map((t) => (t.p_value < 0.05 ? (t.sharpe_diff > 0 ? '#10b981' : '#f43f5e') : 'rgba(148,163,184,0.55)')),
-        }, {
-          type: 'line',
-          label: '95% CI low',
-          data: items.map((t) => t.ci_low),
-          borderWidth: 0, pointStyle: 'line', pointRadius: 6, pointBorderColor: '#e2e8f0', showLine: false,
-        }, {
-          type: 'line',
-          label: '95% CI high',
-          data: items.map((t) => t.ci_high),
-          borderWidth: 0, pointStyle: 'line', pointRadius: 6, pointBorderColor: '#e2e8f0', showLine: false,
         }],
       },
       options: {
@@ -51,7 +41,7 @@ export default function ModelAblationsTab({ appData }) {
             <div className="panel-title"><Scale size={18} color="#fbbf24" /> Are the differences real? Paired block-bootstrap tests</div>
             <span className="panel-subtitle">
               Each bar is the Sharpe difference between two strategies on the same 504 test days (PPO = 5-seed ensemble).
-              Green/red bars are significant at 5%; grey bars are not distinguishable from zero. Ticks mark the 95% CI.
+              Green/red bars are significant at 5%; grey bars are not distinguishable from zero. Confidence intervals are in the table below.
             </span>
           </div>
         </div>
