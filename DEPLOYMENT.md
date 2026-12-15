@@ -1,94 +1,65 @@
-# Finora Fullstack Deployment & Hosting Guide
+# Deploying the Finora dashboard
 
-This guide details how to run, build, and deploy the Finora Quantitative AI Dashboard (React Frontend + FastAPI Backend).
+The dashboard is a React app plus a small FastAPI service. The API serves the
+pre-computed results (`frontend/public/data/model_outputs.json`) and runs the
+rule-based what-if simulator. It does not need PyTorch or the trained models,
+so the production image installs only `requirements-server.txt`.
 
----
+## Local development
 
-## Architecture Overview
-
-- **Frontend**: React 19 + Vite + Chart.js + HTML5 Canvas Force-Directed Network Simulation.
-- **Backend**: FastAPI + Uvicorn + NumPy + Pandas running quantitative portfolio backtests & serving cached model evaluations.
-- **Deployment Strategy**:
-  1. **Unified Hosting (Recommended)**: The built React SPA in `frontend/dist` is directly served by the FastAPI backend. A single service / container / server hosts both on the same port!
-  2. **Decoupled Hosting**: Host the React frontend on Vercel / Netlify and the FastAPI backend on Render / Railway / Fly.io.
-
----
-
-## 1. Local Development
-
-### Option A: Dual-Server Hot Reload (Recommended for Development)
-Run both the Vite dev server (with HMR) and FastAPI backend concurrently:
-- **Windows**: Double click [`launch_dev.bat`](file:///d:/Projects/ML_Package/launch_dev.bat)
-- **Manual Commands**:
-  ```bash
-  # Terminal 1: Start FastAPI Backend
-  python -m uvicorn server:app --app-dir frontend --host 127.0.0.1 --port 8000 --reload
-
-  # Terminal 2: Start React Frontend
-  cd frontend
-  npm run dev
-  ```
-  The Vite dev server runs on `http://localhost:5173` and automatically proxies `/api` calls to `http://127.0.0.1:8000`.
-
-### Option B: Unified Production Preview
-Test the production React build served by FastAPI:
-- **Windows**: Double click [`launch_frontend.bat`](file:///d:/Projects/ML_Package/launch_frontend.bat)
-- Access at `http://127.0.0.1:8000`
-
----
-
-## 2. Unified Cloud Hosting (Single Service)
-
-Because the FastAPI server is configured to serve the React production bundle (`frontend/dist`), you can deploy both frontend and backend as a single service.
-
-### Deploying to Render
-1. Connect your GitHub repository to [Render](https://render.com).
-2. Create a new **Web Service**.
-3. Choose **Docker** as the environment (or use [`render.yaml`](file:///d:/Projects/ML_Package/render.yaml)).
-4. Render will automatically build the React app and deploy the container on your assigned URL.
-
-### Deploying to Railway
-1. Create a new project on [Railway](https://railway.app).
-2. Connect your GitHub repository.
-3. Railway automatically detects [`Dockerfile`](file:///d:/Projects/ML_Package/Dockerfile) and provisions the container.
-
-### Deploying with Docker / Docker Compose
-Build and run the unified container locally or on any VPS (AWS EC2, DigitalOcean, Hetzner):
 ```bash
-docker compose up --build
+# API (terminal 1)
+pip install -r requirements-server.txt
+python -m uvicorn server:app --app-dir frontend --host 127.0.0.1 --port 8000 --reload
+
+# Frontend with hot reload (terminal 2): proxies /api to :8000
+cd frontend && npm ci && npm run dev        # http://localhost:5173
 ```
-Access at `http://localhost:8000`.
 
----
+`launch_dev.bat` starts both on Windows.
 
-## 3. Decoupled Hosting (Vercel/Netlify + Cloud Backend)
+## Single service with Docker
 
-If you prefer hosting the React frontend on a CDN like Vercel or Netlify:
+```bash
+docker compose up --build                    # http://localhost:8000
+```
 
-1. **Deploy Backend**:
-   - Deploy `server.py` to Render, Railway, or Fly.io.
-   - Note your backend URL: e.g. `https://finora-api.onrender.com`.
+The multi-stage `Dockerfile` builds the React app, then copies only the API
+code, the results JSON and the price data into a `python:3.12-slim` image that
+runs as a non-root user and exposes `GET /api/health` for health checks.
 
-2. **Deploy Frontend (Vercel / Netlify)**:
-   - Root Directory: `frontend`
-   - Build Command: `npm run build`
-   - Output Directory: `dist`
-   - Environment Variable:
-     - `VITE_API_URL`: `https://finora-api.onrender.com`
-   - The frontend API client automatically prefixes API requests with `VITE_API_URL` and CORS is already enabled on the backend.
+### Render
 
----
+`render.yaml` deploys the same image (free plan, health check on
+`/api/health`). Set `FINORA_CORS_ORIGINS` to your frontend's origin if the
+frontend is hosted elsewhere.
 
-## 4. Verification Checklist
+## Decoupled hosting (e.g. Vercel + Render)
 
-- [x] React 19 application built with Vite
-- [x] Executive Cockpit with interactive KPI cards and master line charts
-- [x] Model Ablations & 5-seed cross-validation table
-- [x] Interactive GNN stock correlation network with canvas physics and threshold slider
-- [x] Dynamic sector allocation streamgraph and time scrubber
-- [x] Transaction friction decay curve and cost robustness summary
-- [x] What-If portfolio simulator with live `/api/simulate` integration and offline fallback
-- [x] Scientific methodology report with mathematical formulations
-- [x] CSV and JSON data export
-- [x] Multi-stage `Dockerfile` and `docker-compose.yml`
-- [x] Unified SPA routing and static asset serving in `server.py`
+1. Deploy the API image as above.
+2. Deploy `frontend/` as a static Vite site with the build variable
+   `VITE_API_URL=https://<your-api-host>`.
+3. Set `FINORA_CORS_ORIGINS=https://<your-frontend-host>` on the API.
+
+If the API is asleep or unreachable, the dashboard still loads the bundled
+static results; only the simulator needs the API, and it says so instead of
+showing invented numbers.
+
+## Environment variables
+
+| Variable | Default | Where | Purpose |
+|---|---|---|---|
+| `PORT` | `8000` | API | Port to bind |
+| `HOST` | `127.0.0.1` | API (`python frontend/server.py`) | Bind address for direct runs |
+| `FINORA_CORS_ORIGINS` | `*` | API | Comma-separated allowed origins (credentials are never allowed) |
+| `VITE_API_URL` | empty (same origin) | Frontend build | Base URL of a separately hosted API |
+
+## Updating the results
+
+Results are regenerated, never edited by hand:
+
+```bash
+python scripts/reproduce.py      # rebuilds graphs, embeddings, PPO runs, report and dashboard JSON
+```
+
+Commit `results/` and `frontend/public/data/model_outputs.json`, then redeploy.

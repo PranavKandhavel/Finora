@@ -180,3 +180,11 @@ venv/
 
 # Generated logs
 *.log
+
+# ---- Finora pipeline -------------------------------------------------------
+# Regenerable artefacts (graphs, embeddings, GNN weights, PPO models, logs)
+artifacts/
+# Small result/data files that ARE committed despite the *.csv rule above
+!results/eval/*.csv
+!data/raw/*.csv
+!graphs/graph_features.csv

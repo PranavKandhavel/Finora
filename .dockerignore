@@ -1,0 +1,14 @@
+.git
+venv
+.venv
+**/__pycache__
+**/node_modules
+frontend/dist
+artifacts
+results/ppo_checkpoints
+src/gnn/embeddings*
+graphs/gnn_data
+tests
+docs
+*.md
+!README.md

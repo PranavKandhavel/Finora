@@ -1,170 +1,158 @@
-# Finora: Graph Neural Networks + Reinforcement Learning for Portfolio Allocation
+# Finora: do stock-relationship graphs help a reinforcement-learning portfolio agent?
 
-A research project that tests whether stock-relationship graphs help a reinforcement-learning agent allocate a portfolio. Daily correlation graphs of 20 US stocks are encoded with GCN and GAT networks. A PPO agent uses the embeddings to set portfolio weights, and the results are compared against classical baselines and ablations over 5 random seeds. A FastAPI + React dashboard presents the results and includes an interactive what-if simulator.
+Finora tests whether giving a PPO portfolio agent graph-neural-network (GNN)
+embeddings of how 20 US large-cap stocks co-move improves its risk-adjusted
+returns. Every input is built without look-ahead bias, every choice is made on a
+validation year, and every claim on the 2023–2024 test period comes with a
+5-seed spread, a bootstrap confidence interval and a significance test. A React
+dashboard presents the results.
 
-**Live Demo:** https://finora-omega-nine.vercel.app/
+**Live demo:** https://finora-omega-nine.vercel.app/
 
----
+<!-- RESULTS:START -->
+<!-- RESULTS:END -->
 
-## Research question
+## Audit and corrections (v3)
 
-Stocks do not move independently: sectors, supply chains and macro factors link them. **Does giving an RL portfolio agent an explicit graph of these relationships improve risk-adjusted returns compared with simple baselines and with the same agent without graph information?**
+An audit of the first version found problems that invalidated its headline
+numbers. All are fixed, and tests now guard against each of them:
 
-## Key finding (honest summary)
+| Problem in v2 | Effect | Fix |
+|---|---|---|
+| Node features for day *t* included day *t*'s return, and the agent was paid that same return | Embeddings predicted the same-day return with 0.90 correlation out of sample: look-ahead leakage | All features dated *t* use data up to *t−1* only (`src/gnn/build_all_graphs.py`); leak test in `tests/test_no_lookahead.py` |
+| GNN trained to predict *t+1* but used for the decision earning *t* | Signal misaligned by a day | Proxy target is the return earned on the decision day |
+| PPO tested on 484 days, baselines on 504 | Most of PPO's apparent gap to the baselines was the skipped January 2023 (+7.7% for equal weight) | One backtest engine; RL and baselines trade the identical 504 days from the same starting state |
+| Missing embeddings silently replaced by random noise | Possible silent corruption | Strict date-keyed loading that raises on any gap |
+| "Mean-Variance" used a gradient step too small to move from 1/N | Baseline was effectively equal weight | Long-only SLSQP optimizer with Ledoit-Wolf covariance |
+| Turnover two-way for RL, one-way for baselines; Sharpe with 0% risk-free rate | Inconsistent, flattering metrics | One-way turnover everywhere; Sharpe and Sortino in excess of the 3-month T-bill |
+| Residual tilt fixed at α = 0.25 | Agent could barely deviate from equal weight | α tuned per variant on the 2022 validation year |
+| Dashboard showed hand-typed metrics and a single-seed "proposed model"; simulator labelled heuristics as ML | Misleading presentation | Dashboard JSON generated from saved results only; simulator clearly rule-based |
+| API accepted any input (500 errors) and served source files when unbuilt | Fragile, leaky | Pydantic-validated inputs (422), path-safe static serving, configurable CORS |
+| Unpinned, incomplete requirements; 2 GB image with torch to serve JSON | Not reproducible; slow cold starts | Pinned `requirements*.txt`, slim API image, one-command reproduction, CI |
 
-On the held-out test period (2022-12-29 to 2024-12-31, 504 trading days, 10 bps transaction cost), **none of the PPO variants beat the simple baselines**, and **the graph embeddings did not improve over PPO without embeddings**. Buy & Hold had the highest Sharpe ratio. This is a negative result, reported as measured.
+## Method
 
-| Strategy | Sharpe ratio | Cumulative return | Max drawdown | Avg. turnover |
-|---|---|---|---|---|
-| Buy & Hold | **1.82** | **69.8%** | −10.8% | 0.000 |
-| Mean-Variance | 1.56 | 46.4% | −10.6% | 0.004 |
-| Equal Weight | 1.47 | 42.8% | −10.8% | 0.003 |
-| Momentum | 1.12 | 39.8% | −15.7% | 0.010 |
-| PPO + No Embeddings (residual) | 1.21 ± 0.01 | 34.1% ± 0.2 | −10.7% | 0.013 |
-| PPO + GCN (residual) | 1.19 ± 0.02 | 33.2% ± 0.7 | −10.8% | 0.016 |
-| PPO + GAT (residual) | 1.18 ± 0.04 | 33.0% ± 1.4 | −10.8% | 0.023 |
-| PPO + Random GNN (residual) | 1.16 ± 0.05 | 32.3% ± 1.7 | −10.8% | 0.027 |
-| PPO + GAT (free-form softmax) | 0.83 ± 0.49 | 21.7% ± 13.9 | −11.3% | 0.193 |
+**Data.** Daily adjusted prices for 20 US large caps in five sectors
+(Technology, Financials, Energy, Utilities, Real Estate), 2015–2024, from
+Yahoo Finance (`src/analysis/get_OHLCVdata.py`, `src/analysis/clean_OHLCVdata.py`). The
+risk-free rate is the 3-month T-bill (FRED `DTB3`).
 
-PPO rows show the mean ± standard deviation over seeds 42, 101, 202, 303 and 404. Source: `results/rigorous_evaluation_summary.json`. In the cost-robustness evaluation, which records a single value per cost level rather than a 5-seed mean, the PPO + GAT residual policy's Sharpe ratio fell from 1.19 at 5 bps to 1.11 at 20 bps transaction cost.
+**Timing convention.** A decision for day *t* is made at the close of *t−1*
+with information up to *t−1*, and earns the close-to-close return of day *t*.
+Every feature, graph, embedding and observation follows this rule
+(`src/config.py`), and `tests/test_no_lookahead.py` checks it by shocking day
+*t* and confirming nothing used for day *t* changes.
 
-**Takeaways:**
-- Anchoring the policy to equal weight (the "residual" design) was essential: the free-form policy was unstable across seeds and traded heavily.
-- GAT and GCN embeddings were not meaningfully better than random embeddings or none at all on this universe and period.
+**Splits.** Train 2015-06-01 to 2021-12-31, validation 2022, test 2022-12-29
+to 2024-12-31 (504 trading days). The test period is used once, for the final
+evaluation.
 
-## What is implemented
+**Graphs.** One graph per day: 20 nodes with 8 lagged features (1/5/20/60-day
+returns, 20/60-day volatility, volume surprise, 60-day beta), standardised on
+the training period; edges where the 60-day return correlation satisfies
+|r| ≥ 0.6.
 
-- **Data pipeline:** daily prices for 20 US large caps across technology, financials, energy, utilities and real estate, with features and train/validation/test splits stored as Parquet
-- **Graph construction:** one correlation graph per trading day (NetworkX), converted into graph tensors
-- **GNN encoders:** GCN and GAT (PyTorch Geometric) trained on a proxy task to produce node embeddings
-- **Trading environment:** a Gymnasium portfolio environment with a transaction-cost-aware reward model
-- **RL agent:** PPO (Stable-Baselines3) with residual (equal-weight-anchored) and free-form policies
-- **Baselines:** Buy & Hold, Equal Weight, Momentum, Mean-Variance
-- **Evaluation:** 5-seed comparison, ablations (no, random, GCN and GAT embeddings) and cost robustness
-- **Dashboard:** a React + Vite frontend served by FastAPI, showing cached model trajectories, an interactive correlation network and a what-if simulator
+**GNN encoders.** Two-layer GCN and GAT (correlation as an edge attribute)
+trained to predict each stock's cross-sectionally standardised return on the
+decision day, with model selection on validation rank IC. Ablations: a frozen
+random GAT and the raw node features with no graph, which isolates the value of
+the graph structure itself.
 
-> **Note on the simulator:** `/api/simulate` replays the test period using **lightweight heuristic approximations** of each strategy (momentum and softmax rules). It does **not** run the trained PPO or GNN models. Use it to explore parameters; the results table above comes from the actual model evaluation.
+**Agent.** PPO (Stable-Baselines3) on a Gymnasium environment
+(`src/environment/portfolioenv.py`). Every variant observes the last 20 days of
+returns and its current weights; graph variants also observe the day's
+embeddings. The residual policy is `w = softmax(log(1/N) + α·tanh(a))`, so a
+zero action is equal weight and α bounds the tilt. Reward is the daily log
+return net of costs (10 bps per unit traded). Training uses random 252-day
+episodes from the training period.
 
-## Architecture
+**Baselines.** Buy & Hold, Equal Weight (daily and monthly), 12-1 Momentum,
+Minimum Variance and Mean-Variance (Ledoit-Wolf), all simulated with the same
+engine (`src/backtest.py`) and costs as the agent, starting from cash.
 
-```mermaid
-flowchart LR
-    RAW[Daily prices<br/>20 tickers] --> CLEAN[Features + splits<br/>Parquet]
-    CLEAN --> G[Daily correlation graphs<br/>NetworkX]
-    G --> GNN[GCN / GAT encoders<br/>PyTorch Geometric]
-    GNN --> EMB[Node embeddings]
-    CLEAN --> ENV[Gymnasium portfolio env<br/>cost-aware reward]
-    EMB --> ENV
-    ENV <--> PPO[PPO agent<br/>Stable-Baselines3]
-    PPO --> EVAL[5-seed evaluation<br/>baselines · ablations]
-    EVAL --> JSON[model_outputs.json]
-    JSON --> API[FastAPI]
-    API --> UI[React dashboard]
+**Statistics.** RL variants: 5 seeds each, reported as mean ± std. Strategy
+comparisons use a paired circular block bootstrap (21-day blocks, 10,000
+resamples) of the Sharpe difference on the same days.
+
+**Positive control.** An agent shown each day's actual returns (an oracle,
+impossible in practice) must, and does, learn to beat every baseline by a wide
+margin. This shows the RL pipeline learns when signal exists, so a null result
+for the graph variants is informative rather than a training failure.
+
+## Reproduce
+
+```bash
+python -m venv venv && venv\Scripts\activate        # Linux/macOS: source venv/bin/activate
+pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+pip install -r requirements.txt
+python scripts/reproduce.py                          # about 1.5 h on an 8-core CPU, no GPU
+python -m pytest tests -q
 ```
 
-## Tech stack
+`scripts/reproduce.py` rebuilds the graphs, trains the encoders, tunes and
+evaluates every PPO variant, writes `results/REPORT.md` and
+`results/rigorous_evaluation_summary.json` (with git commit and library
+versions), and regenerates the dashboard data. No number in this README, the
+report or the dashboard is typed by hand.
 
-| Area | Technology |
-|---|---|
-| ML / RL | PyTorch, PyTorch Geometric, Stable-Baselines3 (PPO), Gymnasium, scikit-learn |
-| Data | pandas, NumPy, PyArrow, NetworkX, yfinance, QuantStats |
-| Backend | FastAPI, Uvicorn, Pydantic v2 |
-| Frontend | React 19, Vite, Chart.js |
-| Deployment | Docker (multi-stage), Docker Compose, Render (`render.yaml`) |
-| Testing | pytest / unittest |
+## Dashboard and API
+
+```bash
+docker compose up --build                            # http://localhost:8000
+```
+
+See [DEPLOYMENT.md](DEPLOYMENT.md) for development and hosting. Tabs: Results,
+Statistical Evidence, Correlation Graph, Allocations, Transaction Costs, and a
+What-If Simulator.
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/health` | Liveness check |
+| GET | `/api/data` | All dashboard data (results, tests, trajectories, allocations, graph) |
+| GET | `/api/summary` | Headline table, significance tests and asset universe |
+| GET | `/api/graph` | Correlation graph and sector mapping |
+| POST | `/api/simulate` | Rule-based what-if replay of the test period (not the trained models) |
 
 ## Project structure
 
 ```
-Finora/
-├── data/              # raw CSVs and cleaned Parquet splits
-├── graphs/            # graph datasets for the GNN
-├── src/
-│   ├── analysis/      # metrics, evaluation scripts
-│   ├── baselines/     # Buy & Hold, Equal Weight, Momentum, Mean-Variance
-│   ├── environment/   # Gymnasium portfolio environments and reward model
-│   ├── gnn/           # graph building, GCN/GAT training, embeddings
-│   ├── rl/            # PPO training, evaluation, comparison
-│   └── visualization/
-├── results/           # evaluation summaries, checkpoints
-├── frontend/          # React app + FastAPI server (frontend/server.py)
-├── scripts/           # data preparation and launch helpers
-├── tests/             # unit tests
-├── server.py          # unified entry point (API + built SPA)
-└── Dockerfile, docker-compose.yml, render.yaml
+src/
+  config.py                 dates, universe, paths, timing convention
+  backtest.py               shared backtest engine and weight rules
+  riskfree.py               3-month T-bill daily rate
+  analysis/get_OHLCVdata.py, clean_OHLCVdata.py  price download and cleaning
+  gnn/build_all_graphs.py   leak-free daily graphs
+  gnn/train_proxy_models.py GCN/GAT training and embedding export
+  environment/portfolioenv.py  Gymnasium environment
+  baselines/evaluate_all_baselines.py
+  analysis/metrics.py       metrics and bootstrap tests
+  analysis/run_rigorous_evaluation.py  tuning, 5-seed evaluation, report
+scripts/reproduce.py        end-to-end pipeline
+scripts/prepare_frontend_data.py  dashboard JSON from saved results
+results/                    REPORT.md, summary JSON, daily returns, weights
+frontend/                   React dashboard and FastAPI server
+tests/                      leakage, accounting, metrics, policy and API tests
 ```
 
-## Getting started
+## Limitations
 
-### Dashboard: unified Docker deployment (recommended)
+- **Universe chosen in hindsight.** The 20 stocks are today's well-known large
+  caps, which flatters buy-and-hold (survivorship and selection bias).
+- **One test period.** 2023–2024 was a strong, technology-led bull market. A
+  walk-forward evaluation over several periods would be more convincing.
+- **Execution model.** Trades fill at the close with linear costs; no slippage,
+  market impact, borrow or taxes.
+- **Small cross-section.** 20 stocks give the GNN little relational structure to
+  exploit; daily cross-sectional prediction is close to impossible at this scale.
 
-```bash
-docker compose up --build      # http://localhost:8000
-```
+## Contribution and team
 
-The Docker image builds the React app and serves it together with the API from one origin.
-
-### Local development
-
-```bash
-python -m venv venv
-venv\Scripts\activate                              # Windows; on Linux/macOS: source venv/bin/activate
-pip install -r requirements.txt
-pip install stable-baselines3                      # used by the RL scripts; not yet listed in requirements.txt
-
-# Terminal 1: API
-python -m uvicorn server:app --app-dir frontend --host 127.0.0.1 --port 8000 --reload
-
-# Terminal 2: frontend with hot reload (proxies /api to :8000)
-cd frontend && npm install && npm run dev           # http://localhost:5173
-```
-
-### Environment variables
-
-| Variable | Default | Description |
-|---|---|---|
-| `PORT` | `8000` | Server port |
-| `HOST` | `0.0.0.0` | Bind address |
-| `VITE_API_URL` | empty (same origin) | Frontend build variable for decoupled hosting, e.g. `<your-api-base-url>` |
-
-### Live deployment
-
-The live demo is a decoupled deployment: the React frontend runs on Vercel and calls the FastAPI backend on Render through `VITE_API_URL`. The backend runs on Render's free plan, so the first request after a period of inactivity can take a while. If the API is unavailable, the dashboard falls back to bundled static data and in-browser simulation.
-
-## API
-
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/api/data` | All cached trajectories, metrics, graph data and ablations |
-| GET | `/api/summary` | Headline metrics and asset universe |
-| GET | `/api/graph` | Correlation graph and sector mapping |
-| POST | `/api/simulate` | What-if replay with heuristic strategies (see note above) |
-
-## Testing
-
-```bash
-python -m pytest tests -v
-```
-
-**Verified result (Python 3.9, Windows):** 9 passed. The tests cover metric calculations (annualised return, Sharpe ratio, maximum drawdown, turnover) and the residual policy.
-
-## My contribution and team
-
-This was a three-person team project; the Git history has 25 commits (Rajeev Ganesan 15, Pranav P K 6, Srinidhi 4). My commits covered:
-- **Phase 2:** the transaction-cost-aware reward model and its validation
-- **Phases 3–4:** the Gymnasium portfolio environment and the PPO training, checkpoint evaluation and comparison scripts
-- **Evaluation:** the rigorous multi-seed evaluation script and residual-policy tests
-- **Dashboard:** the first dashboard (vanilla JS) and the FastAPI server
-
-Finora was built collaboratively with **Rajeev Ganesan** and **Srinidhi**, who contributed to the project throughout its development.
-
-## Limitations and future work
-
-- Small universe (20 stocks) and a single 2-year test period; the results may not generalise.
-- The dashboard simulator uses heuristics rather than model inference.
-- `requirements.txt` is unpinned and does not list `stable-baselines3`.
-- Generated embeddings and graph files are committed to the repository and should move to releases or regenerated artefacts.
-- Planned: walk-forward evaluation over several periods, a larger universe, serving real model inference in the simulator, and pinned dependencies.
+This was a three-person team project with **Rajeev Ganesan** and **Srinidhi**.
+My (Pranav P K) contributions: the transaction-cost-aware reward model and its
+validation (Phase 2); the Gymnasium portfolio environment and the PPO training,
+checkpoint evaluation and comparison scripts (Phases 3–4); the multi-seed
+evaluation and residual-policy tests; the first dashboard and the FastAPI
+server; and the v3 audit and corrections described above.
 
 ## License
 

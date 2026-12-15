@@ -1,11 +1,9 @@
 services:
-  finora-app:
-    build:
-      context: .
-      dockerfile: Dockerfile
+  finora:
+    build: .
     ports:
       - "8000:8000"
     environment:
       - PORT=8000
-      - HOST=0.0.0.0
+      # - FINORA_CORS_ORIGINS=https://your-frontend.example
     restart: unless-stopped
