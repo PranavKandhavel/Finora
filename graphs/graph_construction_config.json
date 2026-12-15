@@ -1,20 +1,23 @@
 {
-    "returns_column": "Log Return",
-    "rolling_window": 60,
-    "correlation_method": "Pearson",
-    "correlation_threshold": 0.4,
-    "threshold_type": "absolute",
-    "self_loops": false,
-    "sector_mapping_source": "Manually defined ticker-to-sector mapping",
-    "node_attributes": [
-        "ticker",
-        "sector"
-    ],
-    "edge_attributes": [
-        "weight",
-        "correlation"
-    ],
-    "graph_type": "Undirected NetworkX graph",
-    "graph_storage": "Pickle (.pkl)",
-    "graph_indexing": "Chronological, starting from graph_0000.pkl"
+  "timing": "graph for decision day t uses only data up to and including t-1",
+  "returns_column": "Returns Daily",
+  "node_features": [
+    "ret_1d",
+    "ret_5d",
+    "ret_20d",
+    "ret_60d",
+    "vol_20d",
+    "vol_60d",
+    "log_volume_ratio",
+    "beta_60d"
+  ],
+  "feature_scaling": "StandardScaler fitted on graphs dated <= 2021-12-31",
+  "correlation_window_days": 60,
+  "correlation_method": "Pearson",
+  "correlation_threshold_abs": 0.6,
+  "self_loops": false,
+  "n_graphs": 2455,
+  "first_date": "2015-04-01",
+  "last_date": "2024-12-31",
+  "storage": "artifacts/graphs/graph_dataset.npz"
 }
