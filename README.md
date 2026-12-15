@@ -7,7 +7,7 @@ validation year, and every claim on the 2023–2024 test period comes with a
 5-seed spread, a bootstrap confidence interval and a significance test. A React
 dashboard presents the results.
 
-**Live demo:** https://finora-omega-nine.vercel.app/
+**Live demo:** https://finora-fawn-rho.vercel.app
 
 <!-- RESULTS:START -->
 ## Results (out-of-sample test)
