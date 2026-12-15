@@ -1,366 +1,150 @@
-import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { Play, DollarSign, TrendingUp, Award, Activity, RefreshCw } from 'lucide-react';
-import { Chart } from '../../utils/chartConfig';
+import React, { useCallback, useMemo, useState } from 'react';
+import { Play, Info } from 'lucide-react';
+import ChartCanvas from '../ChartCanvas';
 import { runSimulation } from '../../api/finoraApi';
+import { darkScales, num } from '../../utils/chartConfig';
+
+const STRATEGIES = [
+  { id: 'momentum_tilt', label: 'Momentum tilt on equal weight (same residual form as the RL policy)' },
+  { id: 'equal_weight', label: 'Equal weight, periodically rebalanced' },
+  { id: 'buy_and_hold', label: 'Buy & hold (equal weight on day one)' },
+  { id: 'momentum_top5', label: 'Momentum: top 5 stocks by trailing return' },
+  { id: 'inverse_volatility', label: 'Inverse volatility' },
+];
+const SECTORS = ['Technology', 'Financials', 'Energy', 'Utilities', 'Real Estate'];
 
 export default function SimulatorTab({ appData }) {
-  const chartRef = useRef(null);
-  const chartInst = useRef(null);
-
-  // Form parameters
-  const [capital, setCapital] = useState(100000);
-  const [feeBps, setFeeBps] = useState(8);
-  const [interval, setInterval] = useState(5);
-  const [alpha, setAlpha] = useState(0.1);
-  const [mode, setMode] = useState('ppo_gat_enhanced');
+  const [form, setForm] = useState({
+    strategy: 'momentum_tilt', initial_capital: 100000, transaction_cost_bps: 10,
+    rebalance_interval: 5, lookback: 60, alpha: 0.5,
+  });
+  const [tilts, setTilts] = useState(Object.fromEntries(SECTORS.map((s) => [s, 1])));
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState(null);
   const [loading, setLoading] = useState(false);
 
-  // Simulation results state
-  const [simResult, setSimResult] = useState(null);
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.type === 'select-one' ? e.target.value : Number(e.target.value) }));
 
-  const testDates = useMemo(() => appData?.trajectories_test?.dates || [], [appData]);
-  const strategies = useMemo(() => appData?.trajectories_test?.strategies || {}, [appData]);
-  const benchmarkPV = useMemo(() => {
-    return strategies['Buy & Hold']?.portfolio_value || [];
-  }, [strategies]);
-
-  // Client-side simulation fallback calculation supporting all strategy modes
-  const runClientFallback = useCallback(() => {
-    if (!appData || !strategies || !testDates.length) return null;
-
-    // Pick closest reference trajectory
-    let refKey = 'PPO + GAT (Enhanced Momentum)';
-    if (mode === 'ppo_gat_residual') refKey = 'PPO + GAT (Residual Equal-Weight)';
-    else if (mode === 'ppo_gcn_residual') refKey = 'PPO + GCN (Residual)';
-    else if (mode === 'ppo_no_embeddings') refKey = 'PPO + No Embeddings (Residual)';
-    else if (mode === 'ppo_freeform') refKey = 'PPO + GAT (Free-form Softmax)';
-    else if (mode === 'mean_variance') refKey = 'Mean-Variance';
-    else if (mode === 'momentum') refKey = 'Momentum';
-    else if (mode === 'buy_and_hold') refKey = 'Buy & Hold';
-    else if (mode === 'equal_weight') refKey = 'Equal Weight';
-
-    const baseStrat = strategies[refKey] || strategies['PPO + GAT (Enhanced Momentum)'] || Object.values(strategies)[0];
-    if (!baseStrat || !baseStrat.portfolio_value) return null;
-
-    const basePV = baseStrat.portfolio_value;
-    const simPV = [];
-    const tcDrag = ((feeBps - 10.0) / 10000.0) * 0.04 * (252 / interval);
-
-    for (let i = 0; i < basePV.length; i++) {
-      const ret = basePV[i] - 1.0;
-      // Alpha adjustments
-      const alphaFactor = mode.includes('ppo') ? 1.0 + (alpha - 0.15) * 0.35 : 1.0;
-      const alphaScaledRet = ret * alphaFactor;
-      const netRet = alphaScaledRet - tcDrag * (i / basePV.length);
-      simPV.push(Math.round(capital * (1.0 + netRet) * 100) / 100);
-    }
-
-    const finalVal = simPV[simPV.length - 1];
-    const cumRet = finalVal / capital - 1.0;
-    const nDays = simPV.length;
-    const annRet = (1.0 + cumRet) ** (252.0 / nDays) - 1.0;
-    const baseSharpe = baseStrat.metrics?.['Sharpe Ratio'] || 1.35;
-    const sharpe = Math.max(0.2, baseSharpe * (annRet / (baseStrat.metrics?.['Annualized Return'] || 0.25)));
-
-    return {
-      dates: testDates,
-      portfolio_value: simPV,
-      metrics: {
-        'Initial Capital': capital,
-        'Final Portfolio Value': finalVal,
-        'Cumulative Return': (cumRet * 100).toFixed(2),
-        'Annualized Return': (annRet * 100).toFixed(2),
-        'Sharpe Ratio': sharpe.toFixed(2),
-        Turnover: (baseStrat.metrics?.['Average Turnover'] || 0.04).toFixed(4),
-      },
-    };
-  }, [appData, strategies, testDates, capital, feeBps, interval, alpha, mode]);
-
-  // Execute simulation (tries API, falls back to client calculation)
-  const handleSimulate = useCallback(async () => {
+  const simulate = useCallback(async () => {
     setLoading(true);
-    const payload = {
-      initial_capital: parseFloat(capital),
-      transaction_cost_bps: parseFloat(feeBps),
-      alpha: parseFloat(alpha),
-      rebalance_interval: parseInt(interval, 10),
-      strategy_mode: mode,
-    };
-
-    try {
-      const apiResult = await runSimulation(payload);
-      if (apiResult && apiResult.portfolio_value) {
-        setSimResult(apiResult);
-        setLoading(false);
-        return;
-      }
-    } catch (err) {
-      console.warn('API simulation failed, falling back to local simulation:', err);
-    }
-
-    const fallbackResult = runClientFallback();
-    setSimResult(fallbackResult);
+    setError(null);
+    const useTilts = SECTORS.some((s) => tilts[s] !== 1);
+    const res = await runSimulation({ ...form, sector_tilts: useTilts ? tilts : null });
+    if (res.ok) setResult(res.data);
+    else { setResult(null); setError(res.error); }
     setLoading(false);
-  }, [capital, feeBps, alpha, interval, mode, runClientFallback]);
+  }, [form, tilts]);
 
-  // Initial simulation run
-  useEffect(() => {
-    if (appData && !simResult) {
-      handleSimulate();
-    }
-  }, [appData, handleSimulate, simResult]);
-
-  // Chart rendering
-  useEffect(() => {
-    if (!chartRef.current || !simResult) return;
-
-    if (chartInst.current) {
-      chartInst.current.destroy();
-    }
-
-    const dates = simResult.dates || testDates;
-    const pv = simResult.portfolio_value || [];
-    const bScale = capital / (benchmarkPV[0] || 1.0);
-    const scaledBenchmark = benchmarkPV.map((v) => Math.round(v * bScale));
-
-    chartInst.current = new Chart(chartRef.current, {
+  const benchmark = appData.trajectories_test.strategies['Buy & Hold'];
+  const config = useMemo(() => {
+    if (!result) return null;
+    return {
       type: 'line',
       data: {
-        labels: dates,
+        labels: result.dates,
         datasets: [
-          {
-            label: `Simulated Strategy (${mode})`,
-            data: pv,
-            borderColor: '#fbbf24',
-            backgroundColor: 'rgba(251, 191, 36, 0.15)',
-            borderWidth: 2.8,
-            pointRadius: 0,
-            fill: true,
-            tension: 0.15,
-          },
-          {
-            label: 'Buy & Hold Benchmark',
-            data: scaledBenchmark,
-            borderColor: '#94a3b8',
-            borderWidth: 1.8,
-            borderDash: [4, 4],
-            pointRadius: 0,
-            tension: 0.1,
-          },
+          { label: 'Simulated strategy', data: result.portfolio_value, borderColor: '#fbbf24', borderWidth: 2.2, pointRadius: 0, tension: 0.1 },
+          { label: 'Buy & Hold (research baseline)', data: benchmark.portfolio_value.map((v) => v * form.initial_capital),
+            borderColor: '#e2e8f0', borderDash: [5, 4], borderWidth: 1.4, pointRadius: 0, tension: 0.1 },
         ],
       },
       options: {
         responsive: true,
         maintainAspectRatio: false,
         interaction: { mode: 'index', intersect: false },
-        plugins: {
-          legend: {
-            position: 'top',
-            labels: { font: { family: "'Outfit', sans-serif", size: 12 }, boxWidth: 14 },
-          },
-          tooltip: {
-            callbacks: {
-              label: (context) => (context.dataset.label || '') + ': $' + Number(context.parsed.y).toLocaleString(),
-            },
-          },
-        },
-        scales: {
-          x: {
-            grid: { color: 'rgba(255, 255, 255, 0.04)' },
-            ticks: { maxTicksLimit: 12, font: { size: 11 } },
-          },
-          y: {
-            grid: { color: 'rgba(255, 255, 255, 0.05)' },
-            ticks: {
-              callback: (v) => '$' + Number(v).toLocaleString(),
-              font: { family: "'JetBrains Mono', monospace", size: 11 },
-            },
-          },
-        },
+        plugins: { legend: { position: 'top' }, tooltip: { callbacks: { label: (c) => `${c.dataset.label}: $${Math.round(c.parsed.y).toLocaleString()}` } } },
+        scales: darkScales((v) => `$${Math.round(v / 1000)}k`),
       },
-    });
-
-    return () => {
-      if (chartInst.current) {
-        chartInst.current.destroy();
-        chartInst.current = null;
-      }
     };
-  }, [simResult, testDates, benchmarkPV, capital, mode]);
+  }, [result, benchmark, form.initial_capital]);
 
-  // Derived metrics
-  const m = simResult?.metrics || {};
-  const finalVal = m['Final Portfolio Value'] || capital;
-  const cagr = m['Annualized Return'] || '0.00';
-  const sharpe = m['Sharpe Ratio'] || '0.00';
-  const turnover = m['Average Turnover'] || m['Turnover'] || '0.0250';
-
-  const benchFinalVal = benchmarkPV.length ? benchmarkPV[benchmarkPV.length - 1] * (capital / benchmarkPV[0]) : capital;
-  const alphaDollar = Math.round(finalVal - benchFinalVal);
+  const m = result?.metrics;
 
   return (
     <div className="tab-pane active">
-      <div className="panel-card full-width">
-        <div className="panel-header">
-          <div className="panel-title-group">
-            <div className="panel-title">Interactive What-If Portfolio Simulator</div>
-            <span className="panel-subtitle">
-              Configure capital, slippage fees, rebalance frequency, and policy dampeners across all ML and quantitative strategies
-            </span>
+      <section className="panel-card full-width">
+        <div className="callout" style={{ marginBottom: '1rem' }}>
+          <div className="callout-title"><Info size={16} /> What this simulator is</div>
+          <div className="callout-body">
+            A what-if replay of the {appData.meta.test_period.start} to {appData.meta.test_period.end} test period using transparent,
+            rule-based strategies and the same backtest engine and cost model as the research code. It does <b>not</b> run the trained
+            PPO or GNN models; their results are on the Results and Evidence tabs.
           </div>
         </div>
-
-        {/* Simulator Form Controls */}
-        <div className="sim-controls" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '1rem', marginBottom: '1.5rem', background: 'rgba(15,23,42,0.45)', padding: '1rem', borderRadius: '12px', border: '1px solid rgba(255,255,255,0.06)' }}>
-          <div className="control-group" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            <label className="control-label" style={{ fontSize: '0.8rem', color: '#94a3b8', fontWeight: 600 }}>Initial Capital ($)</label>
-            <input
-              type="number"
-              className="sim-input"
-              value={capital}
-              step={10000}
-              onChange={(e) => setCapital(parseFloat(e.target.value) || 0)}
-              style={{ background: '#0f172a', border: '1px solid rgba(255,255,255,0.1)', color: '#fff', padding: '8px 12px', borderRadius: '8px', fontFamily: "'JetBrains Mono', monospace" }}
-            />
-          </div>
-
-          <div className="control-group" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            <label className="control-label" style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', color: '#94a3b8', fontWeight: 600 }}>
-              <span>Execution Fee</span>
-              <span className="control-val-badge" style={{ color: '#fbbf24', fontFamily: "'JetBrains Mono', monospace" }}>{feeBps} bps</span>
-            </label>
-            <input
-              type="range"
-              min="1"
-              max="15"
-              value={feeBps}
-              onChange={(e) => setFeeBps(parseFloat(e.target.value))}
-              className="sim-slider"
-            />
-          </div>
-
-          <div className="control-group" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            <label className="control-label" style={{ fontSize: '0.8rem', color: '#94a3b8', fontWeight: 600 }}>Rebalance Cadence</label>
-            <select
-              value={interval}
-              onChange={(e) => setInterval(parseInt(e.target.value, 10))}
-              className="sim-select"
-              style={{ background: '#0f172a', border: '1px solid rgba(255,255,255,0.1)', color: '#fff', padding: '8px 12px', borderRadius: '8px' }}
-            >
-              <option value="5">Weekly (5 Trading Days)</option>
+        <div className="sim-controls" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>
+          <Field label="Strategy">
+            <select className="sim-select" value={form.strategy} onChange={set('strategy')}>
+              {STRATEGIES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
             </select>
-          </div>
-
-          <div className="control-group" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            <label className="control-label" style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', color: '#94a3b8', fontWeight: 600 }}>
-              <span>Residual Fee (α)</span>
-              <span className="control-val-badge" style={{ color: '#fbbf24', fontFamily: "'JetBrains Mono', monospace" }}>{alpha.toFixed(2)}</span>
-            </label>
-            <input
-              type="range"
-              min="0.0"
-              max="0.2"
-              step="0.01"
-              value={alpha}
-              onChange={(e) => setAlpha(parseFloat(e.target.value))}
-              className="sim-slider"
-            />
-          </div>
-
-          <div className="control-group" style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-            <label className="control-label" style={{ fontSize: '0.8rem', color: '#94a3b8', fontWeight: 600 }}>Strategy Mode</label>
-            <select
-              value={mode}
-              onChange={(e) => setMode(e.target.value)}
-              className="sim-select"
-              style={{ background: '#0f172a', border: '1px solid rgba(255,255,255,0.1)', color: '#fff', padding: '8px 12px', borderRadius: '8px' }}
-            >
-              <optgroup label="✨ Machine Learning & GNN Models">
-                <option value="ppo_gat_enhanced">PPO + GAT (Enhanced Momentum) [Proposed Model]</option>
-                <option value="ppo_gat_residual">PPO + GAT (Residual Equal-Weight)</option>
-                <option value="ppo_gcn_residual">PPO + GCN (Residual)</option>
-                <option value="ppo_no_embeddings">PPO + No Embeddings (Residual)</option>
-                <option value="ppo_freeform">PPO + GAT (Free-form Softmax) [Ablation]</option>
-              </optgroup>
-              <optgroup label="📊 Quantitative & Baseline Strategies">
-                <option value="momentum_residual">Momentum-Anchored Residual</option>
-                <option value="equal_weight_residual">Equal-Weight Residual (1/N Prior)</option>
-                <option value="mean_variance">Mean-Variance Optimization (Markowitz MVO)</option>
-                <option value="momentum">Cross-Sectional Momentum</option>
-                <option value="buy_and_hold">Buy & Hold Benchmark</option>
-                <option value="equal_weight">Equal-Weight (1/N Baseline)</option>
-              </optgroup>
+          </Field>
+          <Field label="Initial capital ($)">
+            <input className="sim-input" type="number" min={1} value={form.initial_capital} onChange={set('initial_capital')} />
+          </Field>
+          <Field label={`Transaction cost: ${form.transaction_cost_bps} bps`}>
+            <input className="sim-slider" type="range" min={0} max={50} step={1} value={form.transaction_cost_bps} onChange={set('transaction_cost_bps')} />
+          </Field>
+          <Field label="Rebalance every">
+            <select className="sim-select" value={form.rebalance_interval} onChange={(e) => setForm((f) => ({ ...f, rebalance_interval: Number(e.target.value) }))}
+              disabled={form.strategy === 'buy_and_hold'}>
+              <option value={1}>1 day</option><option value={5}>5 days (weekly)</option><option value={21}>21 days (monthly)</option>
             </select>
-          </div>
-
-          <div className="control-group" style={{ display: 'flex', alignItems: 'flex-end' }}>
-            <button
-              type="button"
-              className="btn-primary"
-              onClick={handleSimulate}
-              disabled={loading}
-              style={{
-                width: '100%',
-                background: 'linear-gradient(135deg, #fbbf24, #d97706)',
-                color: '#07080a',
-                border: 'none',
-                padding: '9px 16px',
-                borderRadius: '8px',
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '8px',
-                boxShadow: '0 0 15px rgba(245, 158, 11, 0.45)'
-              }}
-            >
-              <Play size={16} />
-              {loading ? 'Simulating...' : 'Simulate Portfolio'}
-            </button>
+          </Field>
+          <Field label={`Lookback: ${form.lookback} days`}>
+            <input className="sim-slider" type="range" min={20} max={252} step={1} value={form.lookback} onChange={set('lookback')}
+              disabled={['equal_weight', 'buy_and_hold'].includes(form.strategy)} />
+          </Field>
+          <Field label={`Tilt strength α: ${form.alpha.toFixed(2)}`}>
+            <input className="sim-slider" type="range" min={0} max={2} step={0.05} value={form.alpha} onChange={set('alpha')}
+              disabled={form.strategy !== 'momentum_tilt'} />
+          </Field>
+        </div>
+        <div style={{ marginTop: '1rem' }}>
+          <div className="control-label" style={{ marginBottom: 6 }}>Sector tilts (multiplier on each sector&apos;s weights; 1 = neutral, 0 = exclude)</div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '0.75rem' }}>
+            {SECTORS.map((s) => (
+              <Field key={s} label={`${s}: ${tilts[s].toFixed(1)}×`}>
+                <input className="sim-slider" type="range" min={0} max={3} step={0.1} value={tilts[s]}
+                  onChange={(e) => setTilts((t) => ({ ...t, [s]: Number(e.target.value) }))} />
+              </Field>
+            ))}
           </div>
         </div>
+        <button type="button" className="btn-primary" onClick={simulate} disabled={loading} style={{ marginTop: '1.25rem' }}>
+          <Play size={14} /> {loading ? 'Running…' : 'Run simulation'}
+        </button>
+        {error && <div style={{ marginTop: '1rem', color: '#f43f5e' }}>{error}</div>}
+      </section>
 
-        {/* Simulated Results KPI Cards */}
-        <div className="kpi-grid" style={{ marginBottom: '1.5rem' }}>
-          <div className="kpi-card" style={{ '--card-accent': '#fbbf24' }}>
-            <div className="kpi-header"><span className="kpi-title">Simulated Final Value</span></div>
-            <div className="kpi-value">${Number(finalVal).toLocaleString()}</div>
-            <div className="kpi-meta"><span>Total Ending Capital</span></div>
-          </div>
+      {result && (
+        <>
+          <section className="kpi-grid">
+            {[
+              ['Final value', `$${Math.round(m['Final Portfolio Value']).toLocaleString()}`],
+              ['Annualized return', `${num(m['Annualized Return'])}%`],
+              ['Sharpe (excess of T-bill)', num(m['Sharpe Ratio'])],
+              ['Max drawdown', `${num(m['Max Drawdown'])}%`],
+              ['Avg. daily turnover', num(m['Average Turnover'], 4)],
+            ].map(([t, v]) => (
+              <div key={t} className="kpi-card" style={{ '--card-accent': '#fbbf24' }}>
+                <div className="kpi-header"><span className="kpi-title">{t}</span></div>
+                <div className="kpi-value" style={{ fontSize: '1.5rem' }}>{v}</div>
+              </div>
+            ))}
+          </section>
+          <section className="panel-card full-width">
+            <ChartCanvas config={config} height={380} />
+          </section>
+        </>
+      )}
+    </div>
+  );
+}
 
-          <div className="kpi-card" style={{ '--card-accent': '#f59e0b' }}>
-            <div className="kpi-header"><span className="kpi-title">Simulated CAGR</span></div>
-            <div className="kpi-value">{cagr}%</div>
-            <div className="kpi-meta"><span>Annualized Growth</span></div>
-          </div>
-
-          <div className="kpi-card" style={{ '--card-accent': '#d97706' }}>
-            <div className="kpi-header"><span className="kpi-title">Sharpe Ratio</span></div>
-            <div className="kpi-value">{sharpe}</div>
-            <div className="kpi-meta"><span>Risk-Adjusted Alpha</span></div>
-          </div>
-
-          <div className="kpi-card" style={{ '--card-accent': '#fde68a' }}>
-            <div className="kpi-header"><span className="kpi-title">Alpha vs Buy & Hold</span></div>
-            <div className="kpi-value" style={{ color: alphaDollar >= 0 ? '#fbbf24' : '#f43f5e' }}>
-              {alphaDollar >= 0 ? '+' : ''}${alphaDollar.toLocaleString()}
-            </div>
-            <div className="kpi-meta"><span>Dollar Delta vs Benchmark</span></div>
-          </div>
-
-          <div className="kpi-card" style={{ '--card-accent': '#b45309' }}>
-            <div className="kpi-header"><span className="kpi-title">Turnover</span></div>
-            <div className="kpi-value">{turnover}</div>
-            <div className="kpi-meta"><span>Friction aware</span></div>
-          </div>
-        </div>
-
-        {/* Simulated Chart */}
-        <div className="chart-container-lg" style={{ position: 'relative', height: '400px' }}>
-          <canvas ref={chartRef} />
-        </div>
-      </div>
+function Field({ label, children }) {
+  return (
+    <div className="control-group">
+      <label className="control-label" style={{ fontSize: '0.8rem', color: '#94a3b8', fontWeight: 600 }}>{label}</label>
+      {children}
     </div>
   );
 }

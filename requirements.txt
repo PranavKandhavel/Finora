@@ -1,14 +1,13 @@
-numpy
-pandas
-matplotlib
-yfinance
-quantstats
-networkx
-gymnasium
-pyarrow
-scikit-learn
-torch
-torch_geometric
-fastapi
-uvicorn
-httpx
+# Full research pipeline (graphs, GNN training, PPO evaluation, tests).
+# Versions are the ones the published results were produced with (Python 3.12, CPU).
+# Install CPU-only torch first:
+#   pip install torch==2.15.0 --index-url https://download.pytorch.org/whl/cpu
+-r requirements-server.txt
+torch==2.15.0
+torch-geometric==2.8.1
+stable-baselines3==2.9.2
+gymnasium==1.4.0
+scipy==1.18.1
+networkx==3.7
+pytest==9.2.0
+httpx==0.29.0

@@ -261,8 +261,8 @@ export default function LandingPage({ onEnterDashboard }) {
 
         {/* 2-line crisp description */}
         <p className="landing-description">
-          Graph-Neural-Network Powered Portfolio Intelligence & Reinforcement Learning.<br />
-          Dynamic relational asset modeling engineered for out-of-sample risk and alpha optimization.
+          Do stock-relationship graphs help a reinforcement-learning portfolio agent?<br />
+          A leak-free, statistically tested study on 20 US large caps, with an interactive results dashboard.
         </p>
 
         {/* Call to action button to redirect to dashboard */}
@@ -281,17 +281,17 @@ export default function LandingPage({ onEnterDashboard }) {
         <div className="landing-feature-strip">
           <div className="landing-feature-item">
             <Share2 size={14} className="feature-icon" />
-            <span>Relational GAT Embeddings</span>
+            <span>GCN / GAT embeddings vs. ablations</span>
           </div>
           <div className="landing-feature-dot">•</div>
           <div className="landing-feature-item">
             <Layers size={14} className="feature-icon" />
-            <span>Leak-Free Holdout Evaluation</span>
+            <span>Leak-free 504-day holdout, 5 seeds</span>
           </div>
           <div className="landing-feature-dot">•</div>
           <div className="landing-feature-item">
             <DollarSign size={14} className="feature-icon" />
-            <span>Transaction Friction Aware (10 bps)</span>
+            <span>Bootstrap significance tests</span>
           </div>
         </div>
       </main>

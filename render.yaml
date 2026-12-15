@@ -5,6 +5,10 @@ services:
     plan: free
     region: oregon
     dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
     envVars:
       - key: PORT
         value: 10000
+      # Restrict to the deployed frontend origin, e.g. https://<your-app>.vercel.app
+      - key: FINORA_CORS_ORIGINS
+        value: "*"

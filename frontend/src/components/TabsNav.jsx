@@ -1,12 +1,13 @@
 import React from 'react';
-import { LayoutGrid, Share2, PieChart, DollarSign, Play } from 'lucide-react';
+import { LayoutGrid, Share2, PieChart, DollarSign, Play, Scale } from 'lucide-react';
 
 const TABS = [
-  { id: 'tab-cockpit', label: 'Executive Cockpit', icon: LayoutGrid },
-  { id: 'tab-network', label: 'GNN Correlation Graph', icon: Share2 },
-  { id: 'tab-weights', label: 'Allocations & Exposure', icon: PieChart },
-  { id: 'tab-friction', label: 'Transaction Friction', icon: DollarSign },
-  { id: 'tab-simulator', label: 'What-If Backtester', icon: Play },
+  { id: 'tab-cockpit', label: 'Results', icon: LayoutGrid },
+  { id: 'tab-evidence', label: 'Statistical Evidence', icon: Scale },
+  { id: 'tab-network', label: 'Correlation Graph', icon: Share2 },
+  { id: 'tab-weights', label: 'Allocations', icon: PieChart },
+  { id: 'tab-friction', label: 'Transaction Costs', icon: DollarSign },
+  { id: 'tab-simulator', label: 'What-If Simulator', icon: Play },
 ];
 
 export default function TabsNav({ activeTab, setActiveTab }) {
