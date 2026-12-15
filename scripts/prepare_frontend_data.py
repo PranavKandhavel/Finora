@@ -1,335 +1,211 @@
 """
-Script to extract, compute, and assemble comprehensive model outputs,
-metrics, trajectories, weights, and graph networks for the Finora Frontend.
+Assemble frontend/public/data/model_outputs.json from saved evaluation outputs.
+
+Reads only files written by the pipeline (results/rigorous_evaluation_summary.json,
+results/eval/*.csv, graphs/graph_features.csv and the cleaned dataset). It does
+not re-run models, and every number and sentence on the dashboard comes from
+those files.
+
+Run:  python scripts/prepare_frontend_data.py
 """
 
+from __future__ import annotations
+
+import json
 import os
 import sys
-import json
+
 import numpy as np
 import pandas as pd
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, BASE_DIR)
 
-from stable_baselines3 import PPO
-from src.environment.gnn_portfolio_env import GNNPortfolioEnv
-from src.analysis.metrics import compute_metrics, compute_metrics_from_history
-from src.baselines.evaluate_all_baselines import evaluate_baselines
+from src import config  # noqa: E402
+from src.analysis.metrics import compute_metrics, drawdown_series  # noqa: E402
+from src.baselines.evaluate_all_baselines import evaluate_baselines  # noqa: E402
+from src.riskfree import daily_risk_free  # noqa: E402
 
-FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
-DATA_DIR = os.path.join(FRONTEND_DIR, "data")
-os.makedirs(DATA_DIR, exist_ok=True)
+EVAL_DIR = os.path.join(config.RESULTS_DIR, "eval")
+OUT = os.path.join(BASE_DIR, "frontend", "public", "data", "model_outputs.json")
+ORACLE_PREFIX = "Positive control"
+ALLOCATION_STRATEGIES = ["PPO + GAT", "PPO (returns only)", "Mean-Variance", "Momentum 12-1", "Equal Weight (Daily)"]
 
-# 1. Sector Map
-SECTOR_MAP = {
-    "AAPL": "Technology",
-    "ADBE": "Technology",
-    "MSFT": "Technology",
-    "NVDA": "Technology",
-    "V": "Financials",
-    "AEP": "Utilities",
-    "DUK": "Utilities",
-    "NEE": "Utilities",
-    "SO": "Utilities",
-    "AMT": "Real Estate",
-    "O": "Real Estate",
-    "PLD": "Real Estate",
-    "SPG": "Real Estate",
-    "BAC": "Financials",
-    "GS": "Financials",
-    "JPM": "Financials",
-    "COP": "Energy",
-    "CVX": "Energy",
-    "SLB": "Energy",
-    "XOM": "Energy",
-}
 
-SECTOR_COLORS = {
-    "Technology": "#3b82f6",     # Blue
-    "Financials": "#10b981",     # Emerald
-    "Energy": "#f59e0b",         # Amber
-    "Utilities": "#8b5cf6",      # Purple
-    "Real Estate": "#ec4899",    # Pink
-    "CASH": "#64748b"            # Slate
-}
+def rl_slug(name):
+    return name.lower().replace(" ", "_").replace("+", "").replace("(", "").replace(")", "")
 
-def extract_all():
-    print("[1/6] Evaluating Baselines on Holdout Test Period (2022-12-29 to 2024-12-31)...")
-    baseline_metrics, baseline_histories = evaluate_baselines(
-        data_path=os.path.join(BASE_DIR, "data", "clean", "full_dataset.parquet"),
-        transaction_cost_bps=10.0,
-        test_start="2022-12-29"
-    )
 
-    test_dates = [str(d)[:10] for d in baseline_histories["Buy & Hold"].index]
+def baseline_slug(name):
+    return name.lower().replace(" ", "_").replace("&", "and").replace("(", "").replace(")", "")
 
-    trajectories_test = {
-        "dates": test_dates,
-        "strategies": {}
-    }
 
-    # Add baselines to test trajectories
-    for name, hist in baseline_histories.items():
-        pv = [round(float(v), 4) for v in hist["portfolio_value"].values]
-        # compute drawdown series
-        arr = np.array(pv)
-        peak = np.maximum.accumulate(arr)
-        dd = [round(float(d), 4) for d in (arr - peak) / peak]
-        
-        trajectories_test["strategies"][name] = {
+def r4(x):
+    return float(round(float(x), 4))
+
+
+def category(name):
+    if name.startswith(ORACLE_PREFIX):
+        return "Diagnostic"
+    return "RL" if name.startswith("PPO") else "Baseline"
+
+
+def main():
+    with open(os.path.join(config.RESULTS_DIR, "rigorous_evaluation_summary.json")) as f:
+        s = json.load(f)
+    returns = pd.read_csv(os.path.join(EVAL_DIR, "test_daily_net_returns.csv"), index_col="date")
+    turnover = pd.read_csv(os.path.join(EVAL_DIR, "test_daily_turnover.csv"), index_col="date")
+    dates = returns.index.tolist()
+    rf = daily_risk_free(dates)
+
+    # ------------------------------------------------------------ results table
+    rows = []
+    for name, m in s["baselines"].items():
+        rows.append({"name": name, "category": "Baseline", "alpha": None, "n_seeds": 1,
+                     "sharpe": {"mean": r4(m["Sharpe Ratio"]), "std": 0.0},
+                     "sharpe_ci": [r4(x) for x in m["sharpe_ci95"]],
+                     "ann_return": {"mean": r4(m["Annualized Return"]), "std": 0.0},
+                     "volatility": {"mean": r4(m["Volatility"]), "std": 0.0},
+                     "max_drawdown": {"mean": r4(m["Max Drawdown"]), "std": 0.0},
+                     "sortino": {"mean": r4(m["Sortino Ratio"]), "std": 0.0},
+                     "turnover": {"mean": r4(m["Average Turnover"]), "std": 0.0},
+                     "final_value": {"mean": r4(m["Final Portfolio Value"]), "std": 0.0}})
+    for name, v in s["rl_variants"].items():
+        t = v["test"]
+        pick = lambda k: {"mean": r4(t[k]["mean"]), "std": r4(t[k]["std"])}  # noqa: E731
+        rows.append({"name": name, "category": category(name), "alpha": v["alpha"], "n_seeds": len(v["seeds"]),
+                     "sharpe": pick("Sharpe Ratio"), "sharpe_ci": [r4(x) for x in v["ensemble_sharpe_ci95"]],
+                     "ann_return": pick("Annualized Return"), "volatility": pick("Volatility"),
+                     "max_drawdown": pick("Max Drawdown"), "sortino": pick("Sortino Ratio"),
+                     "turnover": pick("Average Turnover"), "final_value": pick("Final Portfolio Value")})
+
+    # ------------------------------------------------------------ trajectories
+    strategies = {}
+    for row in rows:
+        name = row["name"]
+        col = name if row["category"] == "Baseline" else f"{name} | ensemble"
+        r = returns[col].values
+        m = compute_metrics(r, turnover[col].values, rf=rf)
+        strategies[name] = {
             "name": name,
-            "category": "Baseline",
-            "portfolio_value": pv,
-            "drawdown": dd,
-            "daily_return": [round(float(r), 5) for r in hist["daily_return"].values],
-            "turnover": [round(float(t), 5) for t in hist["turnover"].values] if "turnover" in hist.columns else [0.0]*len(pv),
-            "metrics": {k: round(float(v), 4) if isinstance(v, (int, float, np.floating)) else v for k, v in baseline_metrics[name].items()}
+            "category": row["category"],
+            "label": name if row["category"] == "Baseline" else f"{name} (5-seed ensemble)" if row["n_seeds"] == 5
+            else f"{name} ({row['n_seeds']}-seed ensemble)",
+            "portfolio_value": [r4(x) for x in np.cumprod(1 + r)],
+            "drawdown": [r4(x) for x in drawdown_series(r)],
+            "metrics": {k: (r4(v) if isinstance(v, float) else v) for k, v in m.items()},
         }
 
-    # 2. Evaluate Enhanced GNN + PPO (Momentum residual weekly)
-    print("[2/6] Evaluating Enhanced GNN + PPO model on holdout test set...")
-    test_data = pd.read_parquet(os.path.join(BASE_DIR, "data", "clean", "test.parquet"))
-    emb_dir = os.path.join(BASE_DIR, "src", "gnn", "embeddings_gat" if os.path.exists(os.path.join(BASE_DIR, "src", "gnn", "embeddings_gat")) else "embeddings")
-    
-    enhanced_model_path = os.path.join(BASE_DIR, "src", "gnn", "models", "gnn_ppo")
-    env_enhanced = GNNPortfolioEnv(
-        data=test_data,
-        embedding_dir=emb_dir,
-        window=20,
-        transaction_cost_bps=10.0,
-        initial_cash=1.0,
-        return_col="Returns Daily",
-        residual_alpha=0.15,
-        residual_mode="momentum",
-        rebalance_interval=5,
-        momentum_lookback=60,
-        momentum_temp=0.2,
-        downside_only=True,
-        seed=0,
-    )
+    # ------------------------------------------------------------ findings (generated text)
+    tests = s["significance_tests"]
+    real_rl = [r for r in rows if r["category"] == "RL"]
+    best_rl = max(real_rl, key=lambda r: r["sharpe"]["mean"])
+    best_all = max([r for r in rows if r["category"] != "Diagnostic"], key=lambda r: r["sharpe"]["mean"])
+    sig = [k for k, v in tests.items() if " vs Equal Weight (Daily)" in k and v["p_value"] < 0.05
+           and v["sharpe_diff"] > 0 and not k.startswith(ORACLE_PREFIX)]
+    oracle = next((r for r in rows if r["category"] == "Diagnostic"), None)
+    t_best = tests[f"{best_rl['name']} vs Equal Weight (Daily)"]
+    t_gat = tests.get("PPO + GAT vs PPO (returns only)")
+    t_struct = tests.get("PPO + GAT vs PPO + Node features")
+    findings = [
+        f"Highest test Sharpe ratio: {best_all['name']} ({best_all['sharpe']['mean']:.2f}).",
+        f"Best PPO variant: {best_rl['name']}, Sharpe {best_rl['sharpe']['mean']:.2f} ± {best_rl['sharpe']['std']:.2f} "
+        f"over {best_rl['n_seeds']} seeds; versus daily equal weight ΔSharpe {t_best['sharpe_diff']:+.2f} "
+        f"(95% CI {t_best['ci_low']:+.2f} to {t_best['ci_high']:+.2f}, p = {t_best['p_value']:.2f}).",
+        ("No PPO variant beats daily equal weight at the 5% significance level." if not sig else
+         f"PPO variants beating daily equal weight at the 5% level: {', '.join(k.split(' vs ')[0] for k in sig)}."),
+    ]
+    if t_gat:
+        findings.append(f"Adding GAT embeddings to the returns-only agent: ΔSharpe {t_gat['sharpe_diff']:+.2f} "
+                        f"(p = {t_gat['p_value']:.2f}).")
+    if t_struct:
+        findings.append(f"GAT versus the same node features without a graph: ΔSharpe {t_struct['sharpe_diff']:+.2f} "
+                        f"(p = {t_struct['p_value']:.2f}).")
+    if oracle:
+        findings.append(f"Positive control: an agent shown the day's actual returns reaches Sharpe "
+                        f"{oracle['sharpe']['mean']:.2f}, so the RL pipeline does learn when a real signal exists.")
 
-    model_enh = PPO.load(enhanced_model_path, env=env_enhanced)
-    obs, _ = env_enhanced.reset(seed=0)
-    while True:
-        action, _ = model_enh.predict(obs, deterministic=True)
-        obs, reward, term, trunc, info = env_enhanced.step(action)
-        if term or trunc:
-            break
-    
-    hist_enh = env_enhanced.get_history_df()
-    m_enh = compute_metrics_from_history(hist_enh)
-    pv_enh = [round(float(v), 4) for v in hist_enh["portfolio_value"].values]
-    arr = np.array(pv_enh)
-    peak = np.maximum.accumulate(arr)
-    dd_enh = [round(float(d), 4) for d in (arr - peak) / peak]
+    # ------------------------------------------------------------ cost sensitivity
+    levels = sorted({float(c[:-3]) for v in s["rl_variants"].values() for c in v["cost_sensitivity"]})
+    cost = {"levels_bps": levels, "series": {}}
+    for name, v in s["rl_variants"].items():
+        if v["cost_sensitivity"]:
+            cost["series"][name] = [r4(v["cost_sensitivity"][f"{c:g}bps"]["Sharpe Ratio"]["mean"]) for c in levels]
+    for b in ["Equal Weight (Daily)", "Buy & Hold", "Mean-Variance"]:
+        cost["series"][b] = [r4(evaluate_baselines(transaction_cost_bps=c)[0][b]["Sharpe Ratio"]) for c in levels]
 
-    trajectories_test["strategies"]["PPO + GAT (Enhanced Momentum)"] = {
-        "name": "PPO + GAT (Enhanced Momentum)",
-        "category": "RL Strategy",
-        "portfolio_value": pv_enh,
-        "drawdown": dd_enh,
-        "daily_return": [round(float(r), 5) for r in hist_enh["net_return"].values],
-        "turnover": [round(float(t), 5) for t in hist_enh["turnover"].values],
-        "metrics": {k: round(float(v), 4) if isinstance(v, (int, float, np.floating)) else v for k, v in m_enh.items()}
-    }
+    # ------------------------------------------------------------ allocations
+    sampled = dates[::5]
+    alloc = {"dates": sampled, "tickers": None, "sectors": config.TICKER_TO_SECTOR,
+             "sector_colors": config.SECTOR_COLORS, "strategies": {}}
+    for name in ALLOCATION_STRATEGIES:
+        slug = rl_slug(name) if name.startswith("PPO") else baseline_slug(name)
+        path = os.path.join(EVAL_DIR, f"weights_{slug}.csv")
+        if not os.path.exists(path):
+            continue
+        w = pd.read_csv(path, index_col=0)
+        alloc["tickers"] = w.columns.tolist()
+        label = f"{name} (seed {s['protocol']['test_seeds'][0]})" if name.startswith("PPO") else name
+        alloc["strategies"][label] = w.loc[sampled].round(4).values.tolist()
 
-    # 3. Evaluate PPO + GAT Residual (Equal Weight anchor)
-    print("[3/6] Evaluating PPO + GAT (Residual Equal Weight)...")
-    env_gat_eq = GNNPortfolioEnv(
-        data=test_data,
-        embedding_dir=emb_dir,
-        window=20,
-        transaction_cost_bps=10.0,
-        initial_cash=1.0,
-        residual_alpha=0.10,
-        residual_mode="equal_weight",
-        seed=42,
-    )
-    
-    final_model_path = os.path.join(BASE_DIR, "results", "ppo_final_model.zip")
-    if os.path.exists(final_model_path):
-        model_gat_eq = PPO.load(final_model_path, env=env_gat_eq)
-        obs, _ = env_gat_eq.reset(seed=42)
-        while True:
-            action, _ = model_gat_eq.predict(obs, deterministic=True)
-            obs, reward, term, trunc, info = env_gat_eq.step(action)
-            if term or trunc:
-                break
-        hist_gat_eq = env_gat_eq.get_history_df()
-        m_gat_eq = compute_metrics_from_history(hist_gat_eq)
-        pv_eq = [round(float(v), 4) for v in hist_gat_eq["portfolio_value"].values]
-        arr = np.array(pv_eq)
-        peak = np.maximum.accumulate(arr)
-        dd_eq = [round(float(d), 4) for d in (arr - peak) / peak]
-
-        trajectories_test["strategies"]["PPO + GAT (Residual Equal-Weight)"] = {
-            "name": "PPO + GAT (Residual Equal-Weight)",
-            "category": "RL Strategy",
-            "portfolio_value": pv_eq,
-            "drawdown": dd_eq,
-            "daily_return": [round(float(r), 5) for r in hist_gat_eq["net_return"].values],
-            "turnover": [round(float(t), 5) for t in hist_gat_eq["turnover"].values],
-            "metrics": {k: round(float(v), 4) if isinstance(v, (int, float, np.floating)) else v for k, v in m_gat_eq.items()}
-        }
-
-    # 4. Load ablation & rigorous evaluation summary
-    print("[4/6] Loading rigorous evaluation summary & cost sensitivity...")
-    summary_path = os.path.join(BASE_DIR, "results", "rigorous_evaluation_summary.json")
-    with open(summary_path, "r") as f:
-        summary_data = json.load(f)
-
-    # 5. Extract In-Sample 2015-2024 Historical Data (1994 days)
-    print("[5/6] Extracting In-Sample 10-year trajectories & weights...")
-    ppo_final_pv_csv = os.path.join(BASE_DIR, "results", "ppo_eval", "final", "portfolio_value.csv")
-    ppo_weights_csv = os.path.join(BASE_DIR, "results", "ppo_eval", "final", "weights.csv")
-    mv_pv_csv = os.path.join(BASE_DIR, "results", "baselines", "mean_variance_full", "portfolio_value.csv")
-
-    in_sample_data = {
-        "dates": [],
-        "strategies": {},
-        "weights": {
-            "dates": [],
-            "assets": list(SECTOR_MAP.keys()) + ["CASH"],
-            "series": []
-        }
-    }
-
-    if os.path.exists(ppo_final_pv_csv):
-        df_ppo_pv = pd.read_csv(ppo_final_pv_csv).dropna(subset=["date"])
-        in_sample_data["dates"] = df_ppo_pv["date"].astype(str).tolist()
-        pv_arr = df_ppo_pv["portfolio_value"].values
-        peak = np.maximum.accumulate(pv_arr)
-        dd = (pv_arr - peak) / peak
-        
-        in_sample_data["strategies"]["GNN + PPO (In-Sample)"] = {
-            "portfolio_value": [round(float(x), 4) for x in pv_arr],
-            "drawdown": [round(float(x), 4) for x in dd],
-            "daily_return": [round(float(x), 5) for x in df_ppo_pv["daily_return"].values],
-            "turnover": [round(float(x), 5) for x in df_ppo_pv["turnover"].values],
-            "final_value": round(float(pv_arr[-1]), 4)
-        }
-
-    if os.path.exists(mv_pv_csv):
-        df_mv_pv = pd.read_csv(mv_pv_csv).dropna(subset=["date"])
-        pv_arr = df_mv_pv["portfolio_value"].values
-        peak = np.maximum.accumulate(pv_arr)
-        dd = (pv_arr - peak) / peak
-        in_sample_data["strategies"]["Mean-Variance (In-Sample)"] = {
-            "portfolio_value": [round(float(x), 4) for x in pv_arr],
-            "drawdown": [round(float(x), 4) for x in dd],
-            "final_value": round(float(pv_arr[-1]), 4)
-        }
-
-    # Sample weights every 5 days for responsive browser rendering (400 points instead of 2000)
-    if os.path.exists(ppo_weights_csv):
-        df_w = pd.read_csv(ppo_weights_csv).dropna(subset=["date"])
-        sampled_w = df_w.iloc[::5].copy()
-        in_sample_data["weights"]["dates"] = sampled_w["date"].astype(str).tolist()
-        
-        weight_records = []
-        for _, row in sampled_w.iterrows():
-            rec = {col: round(float(row[col]), 4) for col in df_w.columns if col not in ["date", "Unnamed: 0"]}
-            # compute sector totals
-            sec_totals = {sec: 0.0 for sec in SECTOR_COLORS.keys()}
-            for ticker, sec in SECTOR_MAP.items():
-                if ticker in rec:
-                    sec_totals[sec] += rec[ticker]
-            if "CASH" in rec:
-                sec_totals["CASH"] = rec["CASH"]
-            rec["_sectors"] = {k: round(v, 4) for k, v in sec_totals.items()}
-            weight_records.append(rec)
-        in_sample_data["weights"]["series"] = weight_records
-
-    # 6. Extract Asset Universe & Correlation Matrix
-    print("[6/6] Computing Correlation Graph & Asset Statistics...")
-    full_df = pd.read_parquet(os.path.join(BASE_DIR, "data", "clean", "full_dataset.parquet"))
-    wide_ret = full_df["Returns Daily"].unstack(level="Ticker").fillna(0.0)
-    corr_matrix = wide_ret.corr().round(4)
-    tickers = corr_matrix.columns.tolist()
-
-    # Asset stats
-    asset_stats = []
+    # ------------------------------------------------------------ assets & graph
+    full = pd.read_parquet(config.DATA_PATH)
+    wide = full[config.RETURN_COL].unstack(level="Ticker").sort_index(axis=1).fillna(0.0)
+    train = wide.loc[(wide.index >= config.TRAIN_START) & (wide.index <= config.TRAIN_END)]
+    corr = train.corr().round(4)
+    tickers = corr.columns.tolist()
+    assets = []
     for t in tickers:
-        series = wide_ret[t]
-        ann_ret = float((1 + series.mean()) ** 252 - 1)
-        ann_vol = float(series.std() * np.sqrt(252))
-        sharpe = float(ann_ret / ann_vol) if ann_vol > 0 else 0.0
-        sec = SECTOR_MAP.get(t, "Other")
-        asset_stats.append({
-            "ticker": t,
-            "sector": sec,
-            "color": SECTOR_COLORS.get(sec, "#64748b"),
-            "annualized_return": round(ann_ret * 100, 2),
-            "volatility": round(ann_vol * 100, 2),
-            "sharpe": round(sharpe, 2)
-        })
-
-    # Graph links (correlation > 0.40)
-    nodes = [{"id": t, "sector": SECTOR_MAP.get(t, "Other"), "color": SECTOR_COLORS.get(SECTOR_MAP.get(t, "Other"), "#64748b")} for t in tickers]
-    links = []
-    for i, t1 in enumerate(tickers):
-        for j, t2 in enumerate(tickers):
-            if i < j:
-                c = float(corr_matrix.loc[t1, t2])
-                if abs(c) >= 0.40:
-                    links.append({
-                        "source": t1,
-                        "target": t2,
-                        "weight": round(c, 3),
-                        "positive": c > 0
-                    })
-
+        x = train[t]
+        ann = (1 + x).prod() ** (252 / len(x)) - 1
+        vol = x.std() * np.sqrt(252)
+        sec = config.TICKER_TO_SECTOR[t]
+        assets.append({"ticker": t, "sector": sec, "color": config.SECTOR_COLORS[sec],
+                       "annualized_return": round(ann * 100, 2), "volatility": round(vol * 100, 2),
+                       "sharpe": round(float(x.mean() / x.std() * np.sqrt(252)), 2)})
+    links = [{"source": a, "target": b, "weight": float(corr.loc[a, b]), "positive": bool(corr.loc[a, b] > 0)}
+             for i, a in enumerate(tickers) for b in tickers[i + 1:] if abs(corr.loc[a, b]) >= 0.3]
+    gstats = pd.read_csv(config.GRAPH_FEATURES_CSV).iloc[::5]
     graph_data = {
-        "nodes": nodes,
+        "nodes": [{"id": t, "sector": config.TICKER_TO_SECTOR[t],
+                   "color": config.SECTOR_COLORS[config.TICKER_TO_SECTOR[t]]} for t in tickers],
         "links": links,
-        "matrix": {
-            "tickers": tickers,
-            "values": corr_matrix.values.tolist()
-        },
-        "sectors": SECTOR_MAP,
-        "sector_colors": SECTOR_COLORS
+        "matrix": {"tickers": tickers, "values": corr.values.tolist()},
+        "sectors": config.TICKER_TO_SECTOR,
+        "sector_colors": config.SECTOR_COLORS,
+        "timeline": {"dates": gstats["date"].tolist(), "edges": gstats["edges"].tolist(),
+                     "sector_homophily": gstats["sector_homophily"].round(3).tolist()},
     }
 
-    # Training Checkpoints
-    training_metrics_csv = os.path.join(BASE_DIR, "results", "ppo_logs", "training_metrics.csv")
-    checkpoints = []
-    if os.path.exists(training_metrics_csv):
-        df_tm = pd.read_csv(training_metrics_csv)
-        for _, r in df_tm.iterrows():
-            checkpoints.append({
-                "timestep": int(r["timestep"]),
-                "episode_reward": round(float(r["episode_reward"]), 2),
-                "episode_length": int(r["episode_length"])
-            })
-
-    output_payload = {
+    p = s["protocol"]
+    payload = {
         "meta": {
-            "title": "Finora AI Portfolio Management Intelligence",
-            "version": "2.0.0",
-            "test_period": "2022-12-29 to 2024-12-31 (504 Trading Days)",
-            "transaction_cost_bps": 10.0,
-            "evaluation_seeds": [42, 101, 202, 303, 404]
+            "title": "Finora: graph neural networks and reinforcement learning for portfolio allocation",
+            "generated_at": s["generated_at"], "git_commit": s["git_commit"],
+            "test_period": {"start": p["test_window"][0], "end": p["test_window"][1], "days": p["test_days"]},
+            "train_period": p["train_window"], "val_period": p["val_window"],
+            "transaction_cost_bps": p["transaction_cost_bps"], "risk_free": p["risk_free_rate"],
+            "seeds": p["test_seeds"], "timesteps": p["timesteps"],
         },
-        "trajectories_test": trajectories_test,
-        "rigorous_summary": summary_data,
-        "in_sample": in_sample_data,
-        "asset_universe": asset_stats,
+        "findings": findings,
+        "results_table": rows,
+        "significance": [{"comparison": k, **{kk: r4(vv) for kk, vv in v.items() if kk in
+                          ("sharpe_diff", "ci_low", "ci_high", "p_value")}} for k, v in tests.items()],
+        "trajectories_test": {"dates": dates, "strategies": strategies},
+        "cost_sensitivity": cost,
+        "alpha_tuning": {"grid": p["alpha_grid"], "selected": s["alpha_selected"],
+                         "val_sharpe": {k: {a: r4(np.mean(v)) for a, v in g.items()}
+                                        for k, g in s["alpha_tuning_val_sharpe"].items()}},
+        "proxy_ic": s["proxy_task_ic"],
+        "allocations": alloc,
+        "asset_universe": assets,
         "graph_data": graph_data,
-        "checkpoints": checkpoints
     }
+    os.makedirs(os.path.dirname(OUT), exist_ok=True)
+    with open(OUT, "w", encoding="utf-8") as f:
+        json.dump(payload, f, separators=(",", ":"))
+    print(f"Wrote {OUT} ({os.path.getsize(OUT) / 1e6:.2f} MB)")
 
-    out_file = os.path.join(DATA_DIR, "model_outputs.json")
-    with open(out_file, "w") as f:
-        json.dump(output_payload, f, indent=2)
-    print(f"[SUCCESS] Saved frontend data to: {out_file}")
-
-    # Also generate data.js for static / zero-dependency browser loading
-    js_file = os.path.join(FRONTEND_DIR, "js", "data.js")
-    os.makedirs(os.path.dirname(js_file), exist_ok=True)
-    with open(js_file, "w", encoding="utf-8") as f:
-        f.write(f"// Auto-generated Finora Model Data\nconst FINORA_DATA = {json.dumps(output_payload)};\n")
-    print(f"[SUCCESS] Saved standalone data script to: {js_file}")
 
 if __name__ == "__main__":
-    extract_all()
+    main()
